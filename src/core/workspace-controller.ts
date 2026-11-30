@@ -1,4 +1,5 @@
 import { namingFor } from '../shared/naming.js';
+import type { CopyKind } from '../shared/worktree-copy.js';
 import { existsSync } from 'node:fs';
 import type { ArchiveManifest, ArchivePhase, ArchivePreview } from '../workspaces/archive.js';
 import { formatBytes } from '../workspaces/disk.js';
@@ -775,8 +776,9 @@ export class WorkspaceController {
       cwd: ws.path,
       additionalDirectories: also,
       ...(also.length ? { alsoEdit: also } : {}),
-      // Worktrees are disposable sandboxes, so edits there don't need approval.
-      autoEdit: ws.kind === 'worktree',
+      // Worktrees are disposable sandboxes, so edits there don't need approval; so is a task's own turn in the main folder (on its branch).
+      autoEdit: ws.kind === 'worktree' || ws.turnAt === 'holding',
+      ...(ws.turn && ws.turnAt === 'holding' ? { turn: { branch: ws.turn.branch } } : {}),
       // A project's main folder is questions only: work happens in worktrees.
       ...(ws.askOnly ? { askOnly: { project: this.deps.manager.list.find((p) => p.root && real(p.root) === real(ws.path))?.name ?? path.basename(ws.path), ...(ws.thread?.readOnly ? { stays: true } : {}) } } : {}),
       // Only a session its own runtime made: another runtime's id is never fed to this one.
@@ -787,6 +789,8 @@ export class WorkspaceController {
       ...(ws.effort !== undefined ? { effort: ws.effort } : {}),
       ...(ws.prShipped && ws.kind === 'worktree' ? { shipped: ws.prShipped } : {}),
       ...this.forkedOf(ws),
+      // Code only (BLG-1063): what it leaves out, and where that is.
+      ...(ws.kind === 'worktree' && ws.copy === 'lean' && ws.leftOut?.length ? { lean: { folders: ws.leftOut, main: ws.projectRoot } } : {}),
       ...this.openPrOf(ws),
       ...this.landsOnOf(ws),
       ...this.prTitleRuleOf(ws),
@@ -960,15 +964,16 @@ export class WorkspaceController {
    */
   /** `agent`: the agent it runs (unset: your default). */
   /** `id`: the id it gets (from newWorktreeId), else a fresh one. */
-  async newWorktree(projectId: string, name: string, opts: { base?: string; quiet?: boolean; agent?: AgentRef; id?: string; thread?: ThreadRecord; land?: boolean } = {}): Promise<Workspace | undefined> {
+  /** `copy`: make it a full or an instant copy (unset: the project's choice, BLG-1051). */
+  async newWorktree(projectId: string, name: string, opts: { base?: string; quiet?: boolean; agent?: AgentRef; id?: string; thread?: ThreadRecord; land?: boolean; copy?: CopyKind } = {}): Promise<Workspace | undefined> {
     const project = this.deps.manager.list.find((p) => p.root !== '' && (p.id === projectId || p.root === projectId));
     const id = opts.id ?? this.deps.manager.newWorktreeId();
     if (project) {
-      this.ahead.making.set(id, pendingWorktree({ id, project, name: slugify(name) || 'worktree', ...(opts.base ? { base: opts.base } : {}) }));
+      this.ahead.making.set(id, pendingWorktree({ id, project, name: slugify(name) || 'worktree', ...(opts.base ? { base: opts.base } : {}), ...(opts.copy ? { copying: opts.copy } : {}) }));
       this.publish();
       if (!opts.quiet) this.deps.intend({ type: 'navigate', view: { kind: 'workspace', id, tab: 'chat' } });
     }
-    const ws = await this.act("Couldn't create the worktree", () => this.deps.manager.createWorktree(projectId, name, opts.base, { id, ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.thread ? { thread: opts.thread } : {}), ...(opts.land ? { landOnBase: true } : {}) }), undefined, { later: true });
+    const ws = await this.act("Couldn't create the worktree", () => this.deps.manager.createWorktree(projectId, name, opts.base, { id, ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.thread ? { thread: opts.thread } : {}), ...(opts.land ? { landOnBase: true } : {}), ...(opts.copy ? { copy: opts.copy } : {}) }), undefined, { later: true });
     const shown = this.ahead.making.delete(id);
     this.publish();
     if (ws) {
@@ -1142,7 +1147,9 @@ export class WorkspaceController {
    * name comes, so a caller that only wants the id needn't wait for the model). `land`: Straight to
    * main, its work lands on its base in the main folder each time its agent's turn ends.
    */
-  async startWorktree(projectId: string, firstMessage: string, nameTask: (prompt: string) => Promise<string>, opts: { base?: string; name?: string; plan?: boolean; tasks?: boolean; quiet?: boolean; nameLater?: boolean; agent?: AgentRef; terminal?: boolean; id?: string; land?: boolean } & OwnPick = {}): Promise<Workspace | undefined> {
+  async startWorktree(projectId: string, firstMessage: string, nameTask: (prompt: string) => Promise<string>, opts: { base?: string; name?: string; plan?: boolean; tasks?: boolean; quiet?: boolean; nameLater?: boolean; agent?: AgentRef; terminal?: boolean; id?: string; land?: boolean; copy?: CopyKind } & OwnPick = {}): Promise<Workspace | undefined> {
+    // Turns in the main folder (BLG-1068): no worktree; the task takes its turn there.
+    if (this.deps.manager.takesTurns(projectId)) return this.startTurnTask(projectId, firstMessage, nameTask, opts);
     const text = firstMessage.trim();
     // Started from a new worktree's page (not the phone, a tool or a plan): its mode was this one's alone.
     if (!opts.quiet) resetDraftMode(this.deps.store);
@@ -1155,7 +1162,7 @@ export class WorkspaceController {
     const quick = named || (text ? slugify(text) : 'worktree');
     // Its agent's card shows under it too, making the worktree as its first step (BLG-1013); a terminal's first message has no card.
     const step = shown && !opts.terminal ? this.deps.beforeRun?.(channel, shown, firstMessage, { tool: 'make_worktree', input: { name: slugify(quick) || quick } }) : undefined;
-    const ws = await this.newWorktree(projectId, quick, { id, ...(opts.base ? { base: opts.base } : {}), ...(opts.quiet ? { quiet: true } : {}), ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.land ? { land: true } : {}) });
+    const ws = await this.newWorktree(projectId, quick, { id, ...(opts.base ? { base: opts.base } : {}), ...(opts.quiet ? { quiet: true } : {}), ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.land ? { land: true } : {}), ...(opts.copy ? { copy: opts.copy } : {}) });
     if (!ws) step?.fail('The worktree couldn’t be made, so this wasn’t sent to your agent.');
     if (!ws && shown) this.deps.store.dispatch({ type: 'clear', channel });
     if (ws) this.keepPick(ws.id, opts);
@@ -1326,7 +1333,7 @@ export class WorkspaceController {
    * makes the copy; the real worktree then takes the row's place under the same id. If it can't be
    * made, the row and page go again and the toast says why.
    */
-  async fork(id: string, name: string): Promise<Workspace | undefined> {
+  async fork(id: string, name: string, opts: { copy?: CopyKind } = {}): Promise<Workspace | undefined> {
     const source = this.deps.manager.find(id);
     const project = source ? this.deps.manager.list.find((p) => p.id === source.projectId && p.root) : undefined;
     const newId = this.deps.manager.newWorktreeId();
@@ -1337,13 +1344,13 @@ export class WorkspaceController {
     this.saver.flush();
     const began = Date.now();
     if (source && project) {
-      this.ahead.making.set(newId, pendingWorktree({ id: newId, project, name: slugify(name) || 'fork', base: source.branch ?? source.base ?? project.base, forkedFrom: id }));
+      this.ahead.making.set(newId, pendingWorktree({ id: newId, project, name: slugify(name) || 'fork', base: source.branch ?? source.base ?? project.base, forkedFrom: id, ...(opts.copy ? { copying: opts.copy } : {}) }));
       const said = this.deps.store.getState().log.filter((l) => l.channel === from);
       if (said.length) this.deps.store.dispatch({ type: 'history', channel: to, items: said.map((l) => settleRun(l)) });
       this.publish();
       this.deps.intend({ type: 'navigate', view: { kind: 'workspace', id: newId, tab: 'chat' } });
     }
-    const ws = await this.act("Couldn't fork", () => this.deps.manager.fork(id, name, { id: newId }), undefined, { later: true });
+    const ws = await this.act("Couldn't fork", () => this.deps.manager.fork(id, name, { id: newId, ...(opts.copy ? { copy: opts.copy } : {}) }), undefined, { later: true });
     const shown = this.ahead.making.delete(newId);
     this.publish();
     if (!ws) {
@@ -1358,7 +1365,7 @@ export class WorkspaceController {
     // Its page is open already (you may have gone elsewhere since: you stay there).
     if (shown && ws.id === newId) this.ensureLoaded(ws.id);
     else this.open(ws.id);
-    const carried = source?.kind === 'worktree' ? 'its commits, uncommitted changes, Scratch and conversation' : 'its conversation';
+    const carried = source?.kind !== 'worktree' ? 'its conversation' : ws.copy === 'cached' ? 'its commits, uncommitted changes, caches, Scratch and conversation (an instant copy, sharing its space)' : 'its commits, uncommitted changes, Scratch and conversation';
     this.sayMade(`${WS_PREFIX}${ws.id}`, `Forked from “${source?.name ?? 'its parent'}” with ${carried}. “${source?.name ?? 'Its parent'}” stays as it was.`, began);
     this.deps.toast(`Forked into ${ws.name}, with the conversation so far`, 'success');
     this.created(ws, { from: id });
@@ -1474,6 +1481,8 @@ export class WorkspaceController {
         "Couldn't archive",
         async () => {
           try {
+            // Holding the main folder (turns): it goes to the next in line, or back to you, first.
+            await this.deps.manager.leaveTurn(id);
             manifest = await this.deps.manager.archive(id, phase);
           } finally {
             phase();
@@ -1484,6 +1493,8 @@ export class WorkspaceController {
       ),
     );
     settle();
+    // A task that waited for its turn: what was written to it meanwhile won't go now.
+    if (done && ws?.turn) this.heldAsks.release(id, false);
     if (done) {
       this.deps.intend({ type: 'close_tab', id });
       // The rows its views fetched go (they're fetched again if it comes back); their scripts stay.
@@ -1618,6 +1629,18 @@ export class WorkspaceController {
     return freed.bytes;
   }
 
+  /** A code-only worktree gets the folders it left out (BLG-1063): a whole worktree from then on. */
+  async fillIn(id: string): Promise<boolean> {
+    const ws = this.deps.manager.find(id);
+    const folders = ws?.leftOut ?? [];
+    this.deps.toast(`Bringing ${folders.join(', ') || 'its folders'} into ${ws?.name ?? 'the worktree'}…`, 'info');
+    const done = await this.inLane(ws?.projectRoot || ws?.path || id, () => this.act("Couldn't bring the folders in", async () => (await this.deps.manager.fillIn(id), true)));
+    if (!done) return false;
+    this.publish();
+    this.deps.toast(`${ws?.name ?? 'The worktree'} has the whole project now`, 'success');
+    return true;
+  }
+
   /** Bring it back as it was; what was thrown away is made again by the project's setup. */
   async restore(id: string): Promise<void> {
     // Still being archived (it shows as archived already): restoring now would find nothing to bring back.
@@ -1667,6 +1690,7 @@ export class WorkspaceController {
       this.act(
         "Couldn't delete",
         async () => {
+          await this.deps.manager.leaveTurn(id);
           await this.deps.manager.remove(id);
           return true;
         },
@@ -1674,6 +1698,7 @@ export class WorkspaceController {
       ),
     );
     settle();
+    if (done && ws?.turn) this.heldAsks.release(id, false);
     if (done) {
       this.deps.env?.forgetWorktree?.(id);
       this.loaded.delete(`${WS_PREFIX}${id}`);
@@ -2015,6 +2040,108 @@ export class WorkspaceController {
     return id ? this.deps.manager.find(id) : undefined;
   }
 
+  // ---------------------------------------------------------------- turns in the main folder (BLG-1068)
+
+  /** A task waiting for its turn in the main folder: what's written to it waits too (holdAsk). */
+  private waitsForTurn(id: string): boolean {
+    const ws = this.deps.manager.find(id);
+    return Boolean(ws?.turn && ws.turnAt !== 'holding' && !ws.archived);
+  }
+
+  /** The task a conversation is, when it waits for its turn in the main folder (its agent mustn't run: the folder is on another branch). */
+  waitingForTurn(channel: string): Workspace | undefined {
+    const id = workspaceIdOf(channel);
+    return id !== undefined && this.waitsForTurn(id) ? this.deps.manager.find(id) : undefined;
+  }
+
+  /** Whether an agent is working in a conversation now (its main folder can't change hands then). */
+  private working(id: string): boolean {
+    const channel = `${WS_PREFIX}${id}`;
+    return this.deps.store.getState().log.some((l) => l.type === 'agent' && l.channel === channel && isRunning(l.status));
+  }
+
+  private nameOf(id: string | undefined): string {
+    return id ? (this.deps.manager.find(id)?.name ?? 'A task') : 'You';
+  }
+
+  /**
+   * A new task in a project whose tasks take turns in its main folder: its own branch and row, its
+   * message shown at once and held (with a card saying it waits) until it gets the main folder,
+   * which is at once when you have it.
+   */
+  private async startTurnTask(projectId: string, firstMessage: string, nameTask: (prompt: string) => Promise<string>, opts: { base?: string; name?: string; plan?: boolean; quiet?: boolean; nameLater?: boolean; agent?: AgentRef; id?: string } & OwnPick): Promise<Workspace | undefined> {
+    const text = firstMessage.trim();
+    const named = opts.name?.trim();
+    const proper = named || !text ? undefined : nameTask(firstMessage).catch(() => undefined);
+    const quick = named || (text ? slugify(text) : 'task');
+    const ws = await this.act("Couldn't start the task", () => this.deps.manager.createTurnTask(projectId, quick, opts.base, { id: this.freeId(opts.id), ...(opts.agent ? { agent: opts.agent } : {}) }), undefined, { later: true });
+    if (!ws) return undefined;
+    // Its own model and effort, picked on its page, as a worktree's (keepPick).
+    this.keepPick(ws.id, opts);
+    const channel = `${WS_PREFIX}${ws.id}`;
+    this.publish();
+    if (!opts.quiet) this.deps.intend({ type: 'navigate', view: { kind: 'workspace', id: ws.id, tab: 'chat' } });
+    if (opts.plan) this.deps.store.dispatch({ type: 'plan_mode', channel, on: true });
+    if (text) {
+      // Shown at once, as yours; no agent card while it waits (it can wait for hours: the banner says so).
+      const shown = this.deps.showAsk ? this.deps.showAsk(firstMessage, channel) : undefined;
+      this.heldAsks.hold(ws.id, {
+        go: () => this.deps.askClaude(firstMessage, channel, shown ? { shown } : undefined),
+        drop: () => this.deps.store.dispatch({ type: 'system', channel, text: 'Its task went before it got the main folder, so this wasn’t sent to its agent.' }),
+      });
+    }
+    // You have the main folder: it's this task's turn now.
+    if (!this.deps.manager.turnLine(ws.projectRoot).holder) await this.takeTurn(ws.id);
+    else this.deps.toast(`${ws.name} waits for the main folder: ${this.nameOf(this.deps.manager.turnLine(ws.projectRoot).holder)} has it`, 'info');
+    if (proper) {
+      if (opts.nameLater) void this.renameWhenNamed(ws.id, proper);
+      else await this.renameWhenNamed(ws.id, proper);
+    }
+    return this.deps.manager.find(ws.id) ?? ws;
+  }
+
+  /**
+   * Give the main folder to task `id` now: whoever has it (you, or another task, which waits again)
+   * parks their uncommitted work first. Never while that one's agent works. → whether it has it.
+   */
+  async takeTurn(id: string, opts: { readonly quiet?: boolean } = {}): Promise<boolean> {
+    const ws = this.deps.manager.find(id);
+    if (!ws?.turn) return false;
+    const root = ws.projectRoot;
+    const holder = this.deps.manager.turnLine(root).holder;
+    if (holder === id) return true;
+    if (holder && this.working(holder)) {
+      this.deps.toast(`${this.nameOf(holder)}’s agent is working in the main folder. Stop it or let it finish, then give ${ws.name} its turn`, 'warn');
+      return false;
+    }
+    const done = await this.inLane(root, () => this.act("Couldn't switch the main folder", async () => (await this.deps.manager.giveTurn(root, id, { requeue: true }), true)));
+    if (!done) return false;
+    this.publish();
+    // From you: your files changed under your editor, so it says where your work went.
+    if (!opts.quiet) this.deps.toast(holder ? `${ws.name} has the main folder now, on ${ws.turn.branch}; ${this.nameOf(holder)} waits` : `${ws.name} has the main folder now, on ${ws.turn.branch}. Your own changes there are put aside and come back when it’s given back`, 'success');
+    this.heldAsks.release(id, true);
+    return true;
+  }
+
+  /**
+   * Task `id` gives the main folder back to you: its uncommitted work is parked (it comes back on
+   * its next turn) and yours comes back. Never while its agent works.
+   */
+  async giveTurnBack(id: string): Promise<boolean> {
+    const ws = this.deps.manager.find(id);
+    if (!ws?.turn || ws.turnAt !== 'holding') return false;
+    if (this.working(id)) {
+      this.deps.toast(`${ws.name}’s agent is working in the main folder. Stop it or let it finish first`, 'warn');
+      return false;
+    }
+    const root = ws.projectRoot;
+    const done = await this.inLane(root, () => this.act("Couldn't switch the main folder", async () => (await this.deps.manager.giveTurn(root, undefined, { requeue: true }), true)));
+    if (!done) return false;
+    this.publish();
+    this.deps.toast(`The main folder is yours again; ${ws.name} waits for its next turn`, 'success');
+    return true;
+  }
+
   /** A worktree whose row shows but git is still making (see newWorktree). */
   isMaking(channel: string): boolean {
     return this.beingMade(channel) !== undefined;
@@ -2032,7 +2159,8 @@ export class WorkspaceController {
    */
   holdAsk(channel: string, ask: HeldAsk): boolean {
     const id = workspaceIdOf(channel);
-    if (id === undefined || !this.ahead.making.has(id)) return false;
+    // Being made, or a task waiting for its turn in the main folder (BLG-1068): it goes when it gets it.
+    if (id === undefined || !(this.ahead.making.has(id) || this.waitsForTurn(id))) return false;
     this.heldAsks.hold(id, ask);
     return true;
   }
