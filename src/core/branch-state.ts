@@ -257,6 +257,9 @@ export function branchState(state: Pick<DomainState, 'projects' | 'gh' | 'prs' |
   }
   // Merged outside Beluga (on GitHub with no PR it knows of, squashed, or by hand).
   if (st?.landed && pr?.state !== 'OPEN' && !changed) {
+    // Merged into the main folder and not pushed yet: pushing leads, whenever you're ready (archiving is next to it).
+    const push = planned ? undefined : pushMainStep(project?.sync, into);
+    if (push) return at('merged', 'Merged, not pushed', 'merged', `Its commits are in ${into} in the main folder, and ${plural(push.count, 'commit')} on ${into} ${push.count === 1 ? 'isn’t' : 'aren’t'} on ${push.upstream} yet: push when you’re ready`, [push.step, ...finish]);
     return at('merged', 'Merged', 'merged', `Its commits are already in ${into}, so this worktree is done: archive it, or continue here`, planned ? [] : finish);
   }
 

@@ -1753,7 +1753,9 @@ export class WorkspaceController {
     if (!result) return undefined;
     this.deps.store.dispatch({ type: 'conflicts', id, files: !result.ok && result.reason === 'conflict' ? result.files : [] });
     if (result.ok) {
-      this.deps.toast(`Merged ${ws.branch} into the main folder`, 'success');
+      const into = this.deps.manager.mergeTarget(ws) ?? 'main';
+      const remote = this.deps.manager.list.find((p) => p.id === ws.projectId)?.sync?.upstream ? ` Nothing is pushed: Push ${into} is on the branch button when you’re ready.` : '';
+      this.deps.toast(`Merged ${ws.branch} into ${into} in the main folder.${remote}`, 'success');
       // A line across its chat: what's above it is in the main folder now.
       this.ensureLoaded(id);
       const mark = { into: 'the main folder' };
