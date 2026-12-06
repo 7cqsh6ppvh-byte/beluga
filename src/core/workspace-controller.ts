@@ -336,6 +336,7 @@ export class WorkspaceController {
       askClaude: (prompt, channel) => deps.askClaude(prompt, channel),
       saving: () => deps.store.getState().powerSaving,
       fetchEvery: () => deps.store.getState().prefs.fetchEvery,
+      autoUpdate: () => deps.store.getState().prefs.autoUpdateMain,
       open: (wsId) => this.open(wsId),
     });
     this.lander = new Lander({
