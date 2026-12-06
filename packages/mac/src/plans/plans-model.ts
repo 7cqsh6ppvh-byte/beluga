@@ -1,9 +1,10 @@
 import type { BoardState } from '../../../../src/core/board/model.js';
 import type { Actor } from '../../../../src/core/board/model.js';
-import { AUTONOMY_INFO, type Autonomy, type Plan, type PlanBody, type PlanEvent, type PlanPr, type PlansState, diffBodies, milestoneDeps, planTitle, reviewState, shownBody, startsByItself } from '../../../../src/core/plans/model.js';
+import { AUTONOMY_INFO, type Autonomy, type Plan, type PlanBody, type PlanEvent, type PlanPr, type PlansState, diffBodies, milestoneDeps, planProjects, planTitle, reviewState, shownBody, startsByItself } from '../../../../src/core/plans/model.js';
 import { type MilestoneState, type MilestoneView, type NextStep, type PlanView, type TaskState, type TaskView, agentNowWords } from '../../../../src/core/plans/progress.js';
 import { pulseWords } from '../../../../src/core/plans/watchdog.js';
 import { taskTimes } from '../../../../src/core/plans/times.js';
+import { t as tr } from '../i18n/index.js';
 import { ago } from '../tasks/tasks-model.js';
 
 /**
@@ -371,7 +372,8 @@ export function modeChange(view: PlanView, to: Autonomy): { readonly title: stri
     if (starts) nowBits.push(`${count(starts, 'ready task')} ${starts === 1 ? 'starts' : 'start'} now`);
   }
   if (view.plan.body?.milestones.some((m) => m.autonomy && m.autonomy !== to)) nowBits.push('milestones you set their own way follow this too');
-  const now = nowBits.length ? `${nowBits.join('; ')}.` : undefined;
+  // Each part in the window's language on its own: the catalog reads a sentence, not several joined with "; ".
+  const now = nowBits.length ? `${nowBits.map(tr).join('; ')}.` : undefined;
   return { title: `Switch to ${label}`, from, ...(now ? { now: now[0]!.toUpperCase() + now.slice(1) } : {}) };
 }
 
@@ -605,6 +607,7 @@ export function prWords(pr: PlanPr): string {
   if (pr.draft) bits.push('a draft');
   if (pr.conflicts) bits.push('conflicts with main');
   else if (pr.mergeState === 'behind') bits.push('behind main');
+  else if (pr.mergeState === 'checking') bits.push('checking for conflicts');
   if (pr.checks === 'failing') bits.push('checks failing');
   else if (pr.checks === 'pending') bits.push('checks running');
   else if (pr.checks === 'passing') bits.push('checks pass');
@@ -640,7 +643,7 @@ export function shipAction(plan: Plan, pr: PlanPr | undefined): ShipAction {
   if (pr.conflicts) return { kind: 'resolve' };
   if (pr.draft) return { kind: 'draft' };
   if (pr.autoMerge) return { kind: 'queued' };
-  if (pr.checks === 'pending' || pr.checks === 'failing' || pr.review === 'REVIEW_REQUIRED' || pr.review === 'CHANGES_REQUESTED' || pr.mergeState === 'blocked') return { kind: 'wait' };
+  if (pr.checks === 'pending' || pr.checks === 'failing' || pr.review === 'REVIEW_REQUIRED' || pr.review === 'CHANGES_REQUESTED' || pr.mergeState === 'blocked' || pr.mergeState === 'checking') return { kind: 'wait' };
   return { kind: 'merge' };
 }
 
@@ -686,7 +689,7 @@ export interface FlowStep {
  * Where the plan's work goes, from main back: main, the pull request into it, the plan's branch,
  * and each milestone merged into that branch (or merging, stopped at a conflict, couldn't, not yet).
  */
-export function branchFlow(view: PlanView): readonly FlowStep[] {
+export function branchFlow(view: PlanView, projectName: (id: string) => string | undefined = () => undefined): readonly FlowStep[] {
   const { plan } = view;
   const branch = plan.branch;
   const pr = plan.pr;
@@ -697,7 +700,17 @@ export function branchFlow(view: PlanView): readonly FlowStep[] {
     const ship = shipAction(plan, pr);
     const prState: FlowStep['state'] = shipped || pr?.state === 'MERGED' ? 'done' : ship.kind === 'stuck' || ship.kind === 'resolve' || pr?.state === 'CLOSED' || pr?.checks === 'failing' ? 'problem' : pr ? 'active' : 'waiting';
     const prDetail = plan.mainMerge?.conflict ? `conflicts with main in ${fileList(plan.mainMerge.conflict.files)}${plan.mainMerge.conflict.stuck ? ': needs you' : ': your agent is fixing it'}` : pr ? prWords(pr) : shipped?.how === 'local' ? 'merged here instead' : 'opened once every milestone passed';
-    steps.push({ id: 'pr', kind: 'pr', label: pr ? `Pull request #${pr.number}` : 'Pull request', detail: `${branch} → main · ${prDetail}`, state: shipped?.how === 'local' ? 'done' : prState });
+    // Across projects (BLG-1185): the plan's own project's pull request is named for it, and each other project has its own.
+    const others = planProjects(plan).slice(1);
+    const named = (id: string): string => projectName(id) ?? 'another project';
+    const homeDone = plan.along?.[plan.projectId]?.shipped;
+    steps.push({ id: 'pr', kind: 'pr', label: `${pr ? `Pull request #${pr.number}` : 'Pull request'}${others.length ? ` in ${named(plan.projectId)}` : ''}`, detail: `${branch} → main · ${homeDone && !pr ? 'merged here instead' : prDetail}`, state: shipped?.how === 'local' || homeDone ? 'done' : prState });
+    for (const id of others) {
+      const a = plan.along?.[id];
+      const state: FlowStep['state'] = a?.shipped || a?.pr?.state === 'MERGED' ? 'done' : a?.pr?.state === 'CLOSED' || a?.pr?.checks === 'failing' ? 'problem' : a?.pr ? 'active' : 'waiting';
+      const detail = a?.shipped?.how === 'local' ? 'merged here instead' : a?.pr ? prWords(a.pr) : 'opened with the plan’s other pull requests';
+      steps.push({ id: `pr:${id}`, kind: 'pr', label: `${a?.pr ? `Pull request #${a.pr.number}` : 'Pull request'} in ${named(id)}`, detail: `${branch} → main · ${detail}`, state });
+    }
     steps.push({ id: 'branch', kind: 'branch', label: branch, detail: 'made from main: every task starts from it, each milestone merges into it', state: shipped ? 'done' : 'active' });
   } else if (plan.body && plan.status !== 'done') {
     const failed = [...plan.activity].reverse().find((e) => e.kind === 'problem' && /^couldn’t make the plan’s branch/.test(e.text));

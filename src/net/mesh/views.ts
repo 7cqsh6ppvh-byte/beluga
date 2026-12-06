@@ -180,6 +180,8 @@ export interface FriendOfferView {
   readonly via?: string;
   /** Passed on by a friend (friends of friends, BLG-1042), said as "a friend of mia". */
   readonly through?: string;
+  /** Yours, to someone offline: it waits on this Mac and goes the next time you're both online (BLG-1080). */
+  readonly waiting?: boolean;
 }
 
 /** A group you asked to join and that hasn't let you in yet. */
@@ -230,6 +232,10 @@ export interface LiveClaude {
   readonly since: number;
   /** Which agent (BLG-498: its mark); an older Mac's leaves it out: Claude. */
   readonly agent?: AgentRef;
+  /** BLG-1191: what it's doing now, in a few words ("Running a command"; shared/live-step.ts). An older Mac's leaves it out. */
+  readonly step?: string;
+  /** BLG-1191: how many steps it has taken so far. */
+  readonly steps?: number;
 }
 
 export interface NetworkState extends NetworkSummary {

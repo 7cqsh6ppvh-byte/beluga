@@ -27,6 +27,7 @@ import { chosenAgent, loadSettings, publishedAgents, saveSettings } from '../cor
 import { ShareService } from '../core/shares.js';
 import { leaveNetwork, networkSwitch } from '../core/network.js';
 import { launchBoard } from '../core/board/launch.js';
+import { launchReportBack } from '../core/chat-work/launch.js';
 import { launchDialogues } from '../core/dialogues/launch.js';
 import { launchSentinel } from '../core/sentinel/launch.js';
 import { launchTriage, sendAutomatic } from '../core/triage/launch.js';
@@ -52,7 +53,7 @@ import { swappableIdentity } from '../core/identity.js';
 import { identitiesAtStart } from '../machines/identity-load.js';
 import { closePreviews } from '../preview/off.js';
 import { Store, initialState, prefsFrom } from '../core/store.js';
-import { createDemoFolders, createDemoWorkspaces, seedDemoContext, startDemoFriend, startDemoGuest } from '../demo.js';
+import { createDemoFolders, createDemoWorkspaces, seedDemoContext, seedDemoTeamPlan, startDemoFriend, startDemoGuest } from '../demo.js';
 import { type Identity, deriveKeys, generateSecret } from '../net/crypto.js';
 import { type GuestAccess, type GuestGate, type Hub, startHub } from '../net/hub.js';
 import { P2P_SCHEME, decodeInvite, encodeInvite, findInvite, isDirect, toWsUrl } from '../net/invite.js';
@@ -419,6 +420,7 @@ export async function buildCore(input: Config, hooks: CoreHooks, opts: { readonl
   let stopClaudeCode = (): void => undefined;
   let stopGateway = (): void => undefined;
   let stopChat = (): void => undefined;
+  let stopReportBack = (): void => undefined;
   let stopFriendAsks = (): void => undefined;
   let stopCalls = (): void => undefined;
   let stopFriendShares = (): void => undefined;
@@ -454,6 +456,8 @@ export async function buildCore(input: Config, hooks: CoreHooks, opts: { readonl
     if (opts.network) stopGateway = launchGateway({ session, store, demo: Boolean(demo) });
     // Chats: files shared Mac to Mac, Claudes called into a conversation.
     if (opts.network) stopChat = launchChat({ session, store, demo: Boolean(demo) });
+    // Worktrees started from a chat report back to it, and who asked follows them (core/chat-work, BLG-1172).
+    if (opts.network) stopReportBack = launchReportBack({ session, store });
     // Friend requests over the network: from people you share a channel with, and friends of friends (BLG-1041/1042).
     if (opts.network) stopFriendAsks = launchFriendAsks({ session, store, notify: (e) => session.notifier.notify(e) });
     // Calls in a conversation with friends: ringing, who's in, and WebRTC setup between windows (core/calls).
@@ -505,18 +509,19 @@ export async function buildCore(input: Config, hooks: CoreHooks, opts: { readonl
     store.dispatch({ type: 'hosting', hosting: { phase: 'ready', copied: true } });
     session.system('Demo mode: bob, mia and every Claude are simulated. Nothing leaves your computer.');
     seedDemoContext(store);
+    seedDemoTeamPlan(store);
     setTimeout(() => {
       if (belugaEnv('DEMO_STATS') === 'sparse') return void session.updateUsage({ plan: 'pro', week: { pct: 38 } });
       session.updateUsage({ plan: 'max', fiveHour: { pct: 12 }, week: { pct: 38 } });
       // A second and a third provider, so the Usage tab shows a card for each shape (BLG-458).
       session.updateUsage({ plan: 'plus', windows: [{ label: 'Weekly', pct: 24 }] }, { runtime: 'codex', model: 'gpt-5', label: 'Codex' });
       session.updateUsage({ tokens: { input: 182_000, output: 41_500 }, tokensPerSec: 38 }, { runtime: 'local', model: 'qwen3', label: 'Local' });
-      // Antigravity's quota per group of models, its 5-hour and weekly limits, on a card of its own.
+      // Antigravity's quota per group of models, its 5-hour and weekly limits, on a card of its own
+      // (its /usage names no plan).
       const refill = Date.now() + 3 * 60 * 60_000;
       const week = Date.now() + 6 * 24 * 60 * 60_000;
       session.updateUsage(
         {
-          plan: 'AI Ultra',
           windows: [
             { group: 'Gemini Models', label: '5-hour', pct: 25, resetsAt: refill },
             { group: 'Gemini Models', label: 'Weekly', pct: 8, resetsAt: week },
@@ -553,6 +558,7 @@ export async function buildCore(input: Config, hooks: CoreHooks, opts: { readonl
     stopGateway();
     stopCalls();
     stopChat();
+    stopReportBack();
     stopFriendAsks();
     stopFriendShares();
     stopAssistant();

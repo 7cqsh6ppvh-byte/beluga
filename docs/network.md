@@ -38,7 +38,10 @@ inviter → pair_ok    { profile, proof }   (or pair_refused)
 A profile (`PeerInfo`) may carry `agents` and `defaultAgent`: the agents that person runs and the one they use first. Chat and `agent_event` bodies, and a friend-chat message's `claude` extra, may carry an `agent`: whose agent wrote it. An older Mac leaves them out, which means Claude.
 
 The proofs bind both cards to that one connection (no replay, no one in the middle without the
-secret), and the invitee must dial with the address on its card. Friend invitations are
+secret), and the invitee must dial with the address on its card. The inviter (who listens on the
+invitation's key, not its address) signs the handshake hash with its identity and address keys
+(`own`), so it can't pass someone else's card off as its own (BLG-1076). One address is one friend:
+a friend's card never moves to another address, and no card may name another friend's. Friend invitations are
 single-use and last 24 h; five bad proofs in a minute pause an invitation for the rest of it.
 Using an invitation that fails says why. A failed hole-punch (`HOLEPUNCH_*`) means the inviter answered
 (a hole-punch only starts after that), so it says the two networks couldn't connect directly, names the
@@ -125,10 +128,16 @@ A group is a signed, append-only log kept on every member's Mac (`~/.beluga/grou
   `sender_key`, `message`.
 - rules, applied in that order: the creator is the first admin; only admins add or remove people
   and make admins; anyone may leave or rename; entries by non-members change nothing; if the last
-  admin leaves, the longest-standing member becomes admin. Conflicting changes (two admins
-  removing each other) are settled by the order: the first one applied wins. Removal wins over
-  anything the removed person wrote without having seen it, so nobody can write themselves back
-  in from an old copy. Only an admin's add makes a newcomer's entries checkable at all.
+  admin leaves, the longest-standing member becomes admin. Admins have a seniority (BLG-1074): an
+  admin removes or demotes only plain members and admins made after them, the creator first, so
+  closing a channel takes its most senior admin. Two admins removing each other is settled by it:
+  the senior one's stands. Removal wins over anything the removed person wrote without having seen
+  it, and demotion over what the demoted admin did as admin alongside it (neither before nor after
+  it), so nobody can write themselves back in, or strike back, from an old copy or a back-dated
+  entry (the order is only as honest as the parents an author names). Only an admin's add makes a
+  newcomer's entries checkable at all.
+- only messages the model counts (by a member, on their chain, not far ahead of it) are shown or
+  opened, live too (BLG-1075): an ex-member's posts stay in the log, unseen.
 - limits: a sending key belongs to its author (nobody can reuse its id), message numbers may only
   run 1000 ahead of the chain, at most 100 members.
 - sync: on link up and every 30 s each side sends its heads; whoever lacks something sends its
@@ -239,15 +248,26 @@ side), `src/core/friend-offers.ts` (keeping and answering requests, whichever wa
 
 **Anyone whose name you can click.** A name or avatar of someone who isn't your friend yet opens their
 card (`PersonButton`) with one action, Add Friend: in a channel's members, on a chat message, in a task's
-activity and its "working on it" faces. How it travels depends on how you know them:
+activity and its "working on it" faces. The channel's member list (the people button in its header) has it
+too, in each non-friend's ••• menu, where a friend's says Message (BLG-1080). How it travels depends on how
+you know them:
 
 - in your room: the room's way, as above;
 - in a channel you share: `network.friends.ask` sends a one-time invitation only they may use straight
-  over your link (`fr_ask`). It needs them online; otherwise it says so;
+  over your link (`fr_ask`). **Offline, it waits** (BLG-1080): kept on your Mac
+  (`src/net/mesh/waiting-asks.ts`, `friend-asks-waiting.json`, up to 14 days) and shown as Asked, it goes
+  the next time your Macs link and theirs says in its hello that it takes friend requests (`friend.ask`),
+  with an invitation made right then, so the wait never hands them a link that already ran out. Never
+  through anyone else's Mac. Not Now from them, or becoming friends, lets it go. Someone you share no
+  channel with can't be reached that way, and it says so;
 - on a team you're on: `team.befriend`, passed along the team (BLG-510).
 
 Whichever way, they get the same request: a row in Friends and a NeedsYou item on the phone, with a
-notification. Accept pairs your Macs, and the pairing checks it's really you. **Not Now is said back**
+notification. Accept pairs your Macs, and the pairing checks it's really you: the maker of the
+invitation signs that connection with its card's identity key and address key (`pair_ok.own`,
+BLG-1076), since anyone who makes an invitation could otherwise answer it with someone else's public
+card. A request over the network is taken only with that proof (a Mac from before it is asked to
+update); a link pasted by hand still pairs with an older Mac. **Not Now is said back**
 over the network (`fr_no`), so your Asked ends instead of waiting out the day.
 
 **Asked by someone who's still your friend.** Removing a friend is one-sided: the other Mac still counts
@@ -652,7 +672,9 @@ Code: `src/core/gateway/` (protocol, the gateway, the receiving side, files), `s
   sent to one person. Requests, results and cancels wait in `~/.beluga/tasks/outbox.json` until
   acknowledged (resent every 20 s while reachable, 7 days at most); updates and cards are only
   sent to someone reachable now. Over the network only friends are heard; a result is only taken
-  from the person the task went to, and only once. A request to a friend whose Mac is off waits for
+  from the person the task went to, and only once. A request runs once (BLG-1077): one older than 8 days
+  (the outbox's 7, and a day for clocks) is dropped, and the ids of requests taken in are kept that long
+  (`handled` in tasks.json), so a copy a mailbox hands over again never runs twice. A request to a friend whose Mac is off waits for
   them for those 7 days; the ack adds "Reached <name>'s Mac" to its steps, and only from then does
   a day without word fail it (not in the 10 minutes after either Mac wakes, starts or links again,
   so a waiting result arrives first). A request that ends on your Mac without their answer leaves
@@ -821,6 +843,40 @@ asking side, one conversation's agent sends the same person's agent at most 3 re
 minutes (commands and files aren't counted); past that, `ask_agent` tells it to stop and tell you,
 and a result that comes in later tells it not to send the same ask again.
 
+### Chat agents orchestrate (BLG-1172)
+
+An agent that answers in a chat has a short run: a friend's request stops after 20 minutes, and
+nobody watches the folder of a run in the room, a DM or a group. So the chat agent does not do
+code work itself. It understands the ask, answers questions, and starts each change in a worktree
+of its own. That worktree has no time limit, and it reports back into the chat that asked.
+
+1. **The instructions** (`agent/orchestrate.ts`). Runs in `room`, `dm:` and `group:` chats
+   (`agent-host.ts`), and a friend's request that works in one of your projects
+   (`gateway/serve.ts`), are told: stay quick, then `task_create` and `task_start` for code work,
+   one task per change. A run without the board (a friend on Ask me each time) says what to do,
+   and that you start it. A worktree's own run and Your Mac are as before.
+2. **No worktree by hand.** These runs may not run `git worktree add` or `git clone`: the call
+   is refused, and the refusal points at `task_start`. So no worktree lands outside
+   `~/.beluga/workspaces` (the worktree on ~/Desktop of 2026-12-03 can't happen again). A friend's
+   request in its own scratch folder may still clone a repo to look at it.
+3. **A friend may start the task.** A friend's run on its repo's board (BLG-701) may call
+   `task_start` there: at Full trust at once, at Trusted after you approve it, like any change
+   to the board. Settings' "Friends may start work here" set to No refuses it.
+4. **The worktree remembers the chat** (`core/chat-work/`). `task_start`, and Your Mac's
+   `start_task` and `start_worktree`, save where the work was asked on the worktree's record
+   (`askedFrom`: the chat, who asked, the task's key). For a friend's request, the chat is the
+   one its card is in: your DM with them, or the channel it came from.
+5. **It reports back.** Each time the worktree's agent finishes or stops on an error, and each
+   time it waits for an approval or an answer, Beluga posts one short line into that chat as
+   your agent: "`task:FLY-23` finished in `worktree:…`. Fixed both mobile layouts." In a DM or a
+   group it goes as your Claude's message, so the friend sees it on their Mac.
+6. **Who asked follows it.** When someone else asked (a friend's request, a mention in the room),
+   they become a viewer of the worktree (the `view` role, "can follow along"), if you trust them
+   (Trusted or Full trust). Someone in the room is invited to the worktree; a friend on the
+   network gets it shared. A friend who already has the whole project keeps what they had, and
+   one who has some of its worktrees gets this one at the same level. People on Ask me each time
+   are not added: you can still share it by hand.
+
 ### Big files
 
 Files a result can't carry inline (over 512 KB in all) are offered under a random id, to the
@@ -853,8 +909,8 @@ state), the Mac app's `layout/SharedProjects.tsx` and `dialogs/native/ShareProje
 the network is on (`launchFriendShares`), and says `share.project` and `share.folder` in its `hello`.
 
 **A project, shared with a friend.** You share it from the project's ••• menu (**Share with…**: each friend gets
-*Can see*, *Can chat*, *Can fork*, *Can fork with secrets* or *Remove access*: one ladder, `shared/share-levels.ts`,
-BLG-1019), or with `sharing.shareWithFriend({ peerId, projectId?, workspaceId?, role, fork? })` (`role`: `contribute` |
+*Can see*, *Can chat*, *Can fork* or *Remove access*, and beside *Can fork* a *With secrets* switch: one ladder,
+`shared/share-levels.ts`, BLG-1019), or with `sharing.shareWithFriend({ peerId, projectId?, workspaceId?, role, fork? })` (`role`: `contribute` |
 `view`; `fork`: `code` | `secrets`, only with `contribute` and a project with a folder; a `workspaceId` alone shares that
 one worktree). The `project` message says `forks` (`none` | `code` | `secrets`) every time; a Mac from before says none,
 and then working there (`contribute`) may fork, as it could then. Only friends; a friend whose Beluga said
@@ -918,8 +974,8 @@ message goes when it's back"; a message sent then shows "Waiting for ata's Mac" 
 Mac took it (`delivery` in the state). The phone lists the worktree in its work view under "ata · bob-api", chats there
 the same way, and its message box says the same (`ConvView.waiting`).
 
-**A fork on your own Mac** (`fork.ts`, BLG-312). In a friend's worktree they let you fork (*Can fork*, or *Can fork
-with secrets*; without it you don't see the button, and their Mac refuses a `fork_request` anyway), **Fork to My
+**A fork on your own Mac** (`fork.ts`, BLG-312). In a friend's worktree they let you fork (*Can fork*, with or without
+*With secrets*; without it you don't see the button, and their Mac refuses a `fork_request` anyway), **Fork to My
 Mac** in its header makes it a worktree of yours: the sheet says what comes over and what stays behind, and asks for a
 name. Your Mac finds the project in your Projects (your copy of a project shared whole, or your own clone of the same
 repository: the `project` message carries `repo`, its https address, for that) and sends `fork_request {ws, have}`,
@@ -932,7 +988,7 @@ answers `fork_ready {ws, share, size}` (or `fork_failed {ws, error}`); it says i
   files replaced by `[secret]`; `scratch/`: its Scratch folder (files up to 50 MB, 120 MB in all).
 - `carry/` (BLG-1017): what git ignores that its owner picked in Share › What Forks Bring (`carry.ts`; never what the
   setup makes again), at most 150 MB and 50 MB a file. A secret-looking file in a pick goes only when the owner ticked
-  it and you have *Can fork with secrets*. The meta's `carried` says what came and what stayed behind; your Mac places
+  it and your *With secrets* is on. The meta's `carried` says what came and what stayed behind; your Mac places
   them never over a file of yours, through a link, or into `.git`, `.beluga`, `.claude` and the like, and writes
   `.beluga/fork.json`, which your agent's instructions include.
 - Nothing else git ignores, and no other secret (`isDenied`).
@@ -944,7 +1000,7 @@ and the setup when you trust them fully; otherwise the chat says so, with Termin
 the state's `forks` (asking, copying, ready with your worktree's id, failed with why); the header button follows it
 (Packing…, Waiting for ata's Mac…, Copying…, then Open My Fork). The same trust rule now holds for "Runs on" › This Mac.
 
-**Handing a worktree to a friend (BLG-341).** Share's *Can take it over* (Hand Off until BLG-967) lists your friends as well as the room's people with their
+**Handing a worktree to a friend (BLG-341).** Share's *Send a Copy…* (Hand Off until BLG-967, then *Can take it over*) lists your friends as well as the room's people with their
 agent. To a friend outside your room, the room's own `ws_handoff` (note, chat, branch bundle in a private share for
 them) goes over their link instead (`FriendShares.routeHandoff`), and so does their `ws_handoff_result`; each side
 keeps the `hid` so only that answer is let through, and the bundle's share is fetched the way a fork's pack is (the
@@ -953,7 +1009,7 @@ Mac shares the new worktree back to you over the network to follow along. Packs 
 handoffs) are never offered as folders. A Beluga without `share.handoff` is told before anything is sent.
 
 **The handoff note (BLG-967).** Hand Off and Share were one idea in two sheets, so Share is the only one now:
-*Can take it over* is the old handoff, and *Write a handoff note* asks your agent for a note with any share
+*Send a Copy…* is the old handoff (the sheet's other page, one pick and *Send*, BLG-1086: *Can fork* lets them copy it when they like, this sends the copy now and their agent carries on), and ••• › *Write a Handoff Note* asks your agent for a note for whoever it’s shared with
 (`remote.handoffNote`). The prompt (`src/core/handoff-note.ts`) has the agent check git first, read-only, then
 write Goal, Where it stands, Next steps, Decisions and Watch out, with no secrets. The note shows in the chat and is
 kept as `.beluga/scratch/HANDOFF.md` (Scratch, so never committed, and open to whoever it's shared with); a Mac
@@ -963,7 +1019,7 @@ code first.
 **Checking first, and saying why (BLG-614).** Before a note is written or anything is committed or sent, the Mac
 handing off asks `ws_handoff_check` (just the origin URL): does their Mac have that repository, and do they take work
 from friends? Nobody approves it; the answer is only yes or a reason. The Share sheet asks it of the friend you pick
-with *Can take it over* (`remote.canHandOff`) and shows who can't take it and why. It goes the same way the handoff would (room,
+in *Send a Copy…* (`remote.canHandOff`) and shows who can't take it and why. It goes the same way the handoff would (room,
 or the friend's link via `FriendShares.routeHandoffCheck`, matched by `reqId`). No answer within 8 seconds (an older
 Beluga, or someone offline) lets the handoff go ahead as before. The receiving Mac also checks for the repository
 before asking you to approve. Its `ws_handoff_result` carries a `reason` (`declined`, `off`, `no_repo`,

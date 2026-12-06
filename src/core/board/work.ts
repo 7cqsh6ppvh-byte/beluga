@@ -17,6 +17,7 @@ import { needsChecksText, unexplained } from './criteria.js';
 import { inSet, labelsFor } from './labels.js';
 import { aboutPrompt, alongPrompt, briefPrompt, boardNote, definePrompt, describeIssue, describeList, friendNote, gitHubLine, ownTaskPrompt, reposPrompt } from './prompt.js';
 import { type Actor, type Assignee, BRIEF_SECTIONS, type ExternalActor, type BriefSection, type Issue, STATUS_INFO, boardName, boardOf, childrenOf, filterIssues, isArchived, isFinished, isOpen, isOwnBoard, isStartable, issueForWorkspace, reposOf, titleFromName, worktreeDoing, worktreeOf } from './model.js';
+import { type AskedFrom, isReportChat } from '../../shared/chat-work.js';
 
 /** How a name is written after "@" (as the message box completes it: src/ui/suggest.ts friendMention). */
 const handleOf = (name: string): string => `@${name.replace(/[^\p{L}\p{N}_.-]+/gu, '')}`;
@@ -45,6 +46,11 @@ export interface BoardWorkDeps {
   readonly findPr?: (dir: string, branch: string) => Promise<IssuePr | undefined>;
   /** How often to look for merged pull requests of tasks nobody watches any more (0: only when asked). */
   readonly sweepMs?: number;
+  /**
+   * A task started from a chat (BLG-1172): its worktree remembers the chat, reports back there, and
+   * lets the person who asked follow it. → a line for the tool's answer (who can follow it), if any.
+   */
+  readonly startedFrom?: (worktree: string, from: AskedFrom) => string | undefined;
 }
 
 /** Looking for shipped work: soon after start, then every ten minutes. */
@@ -68,6 +74,7 @@ export class BoardWork {
   /** More for a run doing a task (the plan it's part of): see setBriefExtra. */
   private briefExtra: (issue: Issue) => string = () => '';
   /** A run's own instructions (a plan milestone's worktree): see setRunBrief. */
+  private alsoInExtra: (workspaceId: string) => readonly string[] = () => [];
   private runBrief: (channel: string) => { readonly brief: string; readonly current?: Issue } | undefined = () => undefined;
   /** Tasks Claude is writing from a description (by id): starting one waits for its words. */
   private readonly drafts = new Map<string, Promise<void>>();
@@ -451,6 +458,9 @@ export class BoardWork {
    * unfinished sub-tasks in other repos.
    */
   alsoIn(workspaceId: string): Workspace[] {
+    // A plan milestone's worktree (BLG-1184): its worktrees in the plan's other projects.
+    const extra = new Set(this.alsoInExtra(workspaceId));
+    if (extra.size) return this.workspaces().filter((w) => extra.has(w.id) && !w.archived && w.kind === 'worktree');
     const state = this.board.state();
     const epic = issueForWorkspace(state, workspaceId);
     if (!epic || epic.worktrees.at(-1) !== workspaceId) return [];
@@ -495,6 +505,11 @@ export class BoardWork {
     const issue = this.board.need(ref);
     if (!issue.worktrees.includes(ws.id) || issue.worktrees.at(-1) !== ws.id) this.board.linkWorktree(issue.id, ws.id, { branch: ws.branch, name: ws.name, shared: true }, this.me());
     return this.board.need(issue.id);
+  }
+
+  /** Other worktrees a worktree works in too, beyond an epic's (a plan milestone across projects, BLG-1184): their ids. */
+  setAlsoIn(fn: (workspaceId: string) => readonly string[]): void {
+    this.alsoInExtra = fn;
   }
 
   /** Instructions of their own for a run (a plan milestone's worktree): instead of the one task's brief. */
@@ -542,21 +557,22 @@ export class BoardWork {
    * define (that's yours), no new boards, nobody's private tasks; what it changes shows in the
    * activity as your Claude's, for them.
    */
-  private forFriend(channel: string, friend: BoardFriend, projectOf?: string): RunBoard | undefined {
+  private forFriend(channel: string, friend: BoardFriend, projectOf?: string, chat?: string): RunBoard | undefined {
     const issue = channel.startsWith(WS) ? issueForWorkspace(this.board.state(), channel.slice(WS.length)) : undefined;
     const projectId = projectOf ?? this.runProject(channel, issue);
     if (!projectId) return undefined;
     const boardId = issue ? boardOf(issue) : projectId;
-    const home = { projectId, boardId, friend };
+    const asked = chat ?? channel;
+    const home = { projectId, boardId, friend, ...(isReportChat(asked) ? { chat: asked } : {}) };
     const tools = this.toolsFor(channel, issue, () => false, home);
     const brief = (issue ? briefPrompt(this.board.state(), issue) : boardNote()) + friendNote(friend.name) + aboutPrompt(this.board.state(), projectId, boardId);
     return { tools, brief };
   }
 
   /** A friend's request by name of one of your projects (core/gateway): that repo's board, as in forFriend. */
-  forFriendIn(project: string, friend: BoardFriend): RunBoard | undefined {
+  forFriendIn(project: string, friend: BoardFriend, chat?: string): RunBoard | undefined {
     const id = this.deps.store.getState().projects.find((p) => p.name === project)?.id;
-    return id ? this.forFriend('', friend, id) : undefined;
+    return id ? this.forFriend('', friend, id, chat) : undefined;
   }
 
   /** The task a plan was for, on the board now (you approved the plan). */
@@ -910,15 +926,20 @@ export class BoardWork {
         return `Created ${issue.key}: ${issue.title} (${issue.status}${issue.private ? ', private: only the user sees it' : ''})${where}${leftOut(boardOf(issue), input.labels)}`;
       },
       start: async (key) => {
-        // Starting work runs an agent on this Mac: your own runs only, never a friend's or an outside agent's.
-        if (home) onlyHome('starting work is the owner’s: ask them to Start it');
+        // Starting work runs an agent on this Mac: your own runs, and a friend's on their repo's board
+        // (BLG-1172: their trust decides, a Trusted friend's start asks you), never an outside agent's.
+        if (home && this.deps.store.getState().prefs.friendWorktrees === 'off') onlyHome('starting work here is turned off (Friends may start work here): ask the owner to Start it');
         if (external) throw new Error('Starting a task is for the owner’s own agent: ask them to Start it');
         const issue = pick(key);
         const wsId = await this.start(issue.id, { claude: true, by: by() });
         const started = this.workspaces().find((w) => w.id === wsId);
         const repos = reposOf(state(), boardOf(issue));
         const inRepo = repos.length > 1 || issue.projectId !== wsProject() ? ` in ${named(issue.projectId)}` : '';
-        return `Started ${issue.key} in the worktree "${started?.name ?? wsId}"${inRepo}: its agent is working it from its brief now. Name both in your answer: \`task:${issue.key}\` and \`worktree:${wsId}\`.`;
+        // Started from a chat: the worktree reports back there, and the friend who asked may follow it.
+        const chat = home ? home.chat : isReportChat(channel) ? channel : undefined;
+        const follow = chat ? this.deps.startedFrom?.(wsId, { chat, key: issue.key, ...(home ? { by: { id: home.friend.id, name: home.friend.name } } : {}) }) : undefined;
+        const back = chat ? ' It reports back into this chat when it finishes, fails or needs input.' : '';
+        return `Started ${issue.key} in the worktree "${started?.name ?? wsId}"${inRepo}: its agent is working it from its brief now.${back}${follow ? ` ${follow}` : ''} Name both in your answer: \`task:${issue.key}\` and \`worktree:${wsId}\`.`;
       },
       createBoard: (input) => {
         if (home) onlyHome('making a new board is the owner’s');
@@ -978,6 +999,8 @@ interface FriendHome {
   readonly projectId: string;
   readonly boardId: string;
   readonly friend: BoardFriend;
+  /** The chat they asked in (a DM, a group, the room): a worktree started for them reports back there. */
+  readonly chat?: string;
 }
 
 /** What a run gets from the board (see BoardWork.forRun). */

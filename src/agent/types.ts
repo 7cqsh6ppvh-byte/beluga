@@ -1,9 +1,10 @@
 import type { ChatRef } from '../shared/chat-ref.js';
+import type { LeanPlace, TurnPlace } from './lean-prompt.js';
 import type { ChatAnswerRequest } from '../core/chat/claude-prompt.js';
 import type { ScriptFix, SetupFix, WorkedOutScripts } from './setup-fixer.js';
 import type { DraftContext, TaskDraft } from './task-drafter.js';
-import type { AgentRef, ClaudeAnswer, ClaudeQuestion, FsEntry, PeerInfo, Usage } from '../protocol.js';
-import type { UsageUpdate } from './usage.js';
+import type { AgentRef, ClaudeAnswer, ClaudeQuestion, FsEntry, PeerInfo } from '../protocol.js';
+import type { PlanUsage, UsageUpdate } from './usage.js';
 import type { Effort } from '../shared/settings-schema.js';
 import type { StepRecord } from '../shared/steps.js';
 import type { ArgsRuntime } from '../shared/agent-args.js';
@@ -169,6 +170,8 @@ export interface AgentRunInput {
   /** "Your Mac" (core/assistant): its tools (the screen, device info, starting work) and what Claude is told it is. */
   readonly macTools?: MacTools;
   readonly macBrief?: string;
+  /** A chat run (the room, a DM, a group) or a friend's request: it orchestrates, and starts code work in a worktree (agent/orchestrate.ts, BLG-1172). */
+  readonly orchestrateBrief?: string;
   /** Asked in a friend's worktree (your "@claude" there): whose it is and how to read it from here. */
   readonly sharedBrief?: string;
   /** Your phone (core/phone): tools to act on your own paired phone, and what Claude is told about it. */
@@ -178,6 +181,8 @@ export interface AgentRunInput {
   readonly chatVars?: readonly string[];
   /** Live previews are on (Settings › Experimental): what Claude is told about showing them. */
   readonly previewBrief?: string;
+  /** How the owner wants the agent to write (Settings › Agent › Writing style; shared/writing-style.ts). */
+  readonly writingBrief?: string;
   /** Your own runs: sentinels (core/sentinel), and what Claude is told (a sentinel run's brief, or a short note). */
   readonly sentinelTools?: SentinelTools;
   readonly sentinelBrief?: string;
@@ -548,6 +553,10 @@ export interface AgentPlace {
   readonly prTitleRule?: string;
   /** A fork of a friend's worktree (BLG-1017): what came with it, and what stayed on their computer (its `.beluga/fork.json`). */
   readonly forked?: ForkedPlace;
+  /** A code-only worktree (BLG-1063): the folders it leaves out, and the main folder where they are. */
+  readonly lean?: LeanPlace;
+  /** A task holding its turn in the main folder (BLG-1068): its branch there. */
+  readonly turn?: TurnPlace;
 }
 
 /** What a fork brought from its owner's computer and what it left there (core/friend-share/carry.ts ForkNote). */
@@ -613,7 +622,7 @@ export interface AgentBackend {
   /** The agent's own terminal app on `input.place`'s conversation, with Beluga's tools and rules (BLG-534). */
   terminal?(input: AgentRunInput, sink: TerminalSink): Promise<TerminalLaunch>;
   /** Fetch current plan usage without running a turn, when supported. */
-  refreshUsage?(): Promise<Usage | undefined>;
+  refreshUsage?(): Promise<PlanUsage | undefined>;
   /** A short worktree name for a task (a small model names it). */
   nameTask?(prompt: string): Promise<string>;
   /** A short name for a new plan from its goal (a small model names it; undefined when it couldn't). */

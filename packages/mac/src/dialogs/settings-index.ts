@@ -101,6 +101,8 @@ export const SETTINGS: readonly Entry[] = [
   ...rows('claude', undefined, [
     ['Your agent', 'Runs every new conversation and answers when friends write @you.', 'model runtime claude codex default opus sonnet'],
     ['Thinking effort', 'How hard your agent thinks.', 'reasoning think effort max high low'],
+    ['Start new work in', 'How every new chat and worktree starts: Act, Plan First or Advanced Planning.', 'mode act plan first planning advanced tasks default new chat worktree'],
+    ['Writing style', 'How your agents write their answers, summaries and reports in English: Plain English, Strict or Off.', 'writing style voice tone plain english simplified technical english ste asd-ste100 concise readable prose'],
     ['Ask before running commands', 'Your own agent. Secrets stay blocked either way.', 'approval permission self approval bash'],
   ]),
   ...rows('claude', 'Autopilot', [['Wait for your answer', 'How long Autopilot waits for your answer to a question or plan before your agent carries on without it.', 'autopilot question plan timeout unanswered skip wait minutes step by step check-ins']]),
@@ -272,6 +274,7 @@ export const SETTINGS: readonly Entry[] = [
   ]),
   group('people', 'What your friends’ agents can do here', 'What each trust level allows.', 'trust capabilities permissions access folders ask me for'),
   group('people', 'Rules for people’s requests', 'Answers you gave once and for all.', 'rules allow always decline'),
+  group('people', 'Your Chrome', 'Projects your agent uses Chrome in without asking, and your answers.', 'chrome browser claude in chrome always allow decline answers privacy'),
   group('people', 'In the room', 'Who’s here and how much you trust them.', 'peers trust room people'),
   group('people', 'Remembered from before', 'People you set a trust level for.', 'forget trust remembered'),
   ...rows('people', 'Remote access', [

@@ -78,6 +78,9 @@ export function filesWsOf(state: PanelState): string | undefined {
   return undefined;
 }
 
+/** The worktree a file or diff in full belongs to where you are: yours, a project's main folder, or a friend's shared with you (BLG-1064). */
+export const focusWsOf = (state: PanelState): string | undefined => filesWsOf(state) ?? (state.view.kind === 'shared' ? state.view.id : undefined);
+
 /** Uncommitted files or commits ahead of its base. */
 export const hasChanges = (ws: Workspace | undefined): boolean => (ws?.status?.changed ?? 0) + (ws?.status?.ahead ?? 0) > 0;
 
@@ -326,6 +329,9 @@ export function closeFocus(): void {
 /** Whether you have the panel open: while a file or a diff takes the center, what it comes back to. */
 export const panelChosenOpen = (prefs: UiPrefs = getPrefs()): boolean => (runtime.focus && runtime.panelBack !== undefined ? runtime.panelBack : prefs.inspector);
 
+/** A file is open full size (in a worktree, or from a project's page): ⌘F finds in it. */
+export const fileFocused = (): boolean => runtime.focus?.kind === 'file';
+
 export const focusFor = (wsId: string | undefined): FocusKind | undefined => (wsId && runtime.focus?.wsId === wsId ? runtime.focus.kind : undefined);
 
 // A key press can reach both the window and the menu bar (its item has the same key), in either
@@ -368,7 +374,7 @@ export function useWorkspaceTabBridge(client: SocketClient): void {
   useEffect(
     () =>
       client.store.subscribe(() => {
-        if (runtime.focus && filesWsOf(client.store.getState()) !== runtime.focus.wsId) closeFocus();
+        if (runtime.focus && focusWsOf(client.store.getState()) !== runtime.focus.wsId) closeFocus();
       }),
     [client],
   );

@@ -24,13 +24,13 @@ import s from './attention.module.css';
  * What needs you right now, just above the box you type in: an approval, Claude's question or
  * plan, someone at the door, a new person to choose a trust level for.
  */
-export function Attention({ channel }: { channel?: string } = {}) {
+export function Attention({ channel, planInChat = false }: { channel?: string; planInChat?: boolean } = {}) {
   // People at the door and new people to trust belong to the room; approvals reach you anywhere.
   const inRoom = useApp((st) => st.view.kind === 'room');
   return (
     <div className={s.stack}>
       <Approvals {...(channel ? { channel } : {})} />
-      <Question {...(channel ? { channel } : {})} />
+      <Question {...(channel ? { channel } : {})} planInChat={planInChat} />
       {channel ? null : <Elsewhere />}
       {inRoom ? <Knock /> : null}
       {inRoom ? <BefriendHost /> : null}
@@ -101,11 +101,16 @@ function Approvals({ channel }: { channel?: string }) {
           </Button>
         </div>
       ) : first.once ? (
-        // A friend's request for a secret: asked each time, so there's no Always.
+        // Asked each time (a friend's request for a secret): no Always. Your agent's Chrome in a project offers Always for it.
         <div className={s.actions}>
           <Button size="small" variant="primary" onClick={() => void api.host.answerApproval('yes', first.id)}>
             Allow once
           </Button>
+          {first.project ? (
+            <Tip label="Your agent uses Chrome in this project without asking. Change it in Settings › People & access.">
+              <Button size="small" onClick={() => void api.host.answerApproval('project', first.id)}>Always for {first.project}</Button>
+            </Tip>
+          ) : null}
           <Button size="small" variant="quiet" onClick={() => void api.host.answerApproval('no', first.id)}>
             Decline
           </Button>
@@ -143,7 +148,11 @@ function Approvals({ channel }: { channel?: string }) {
   );
 }
 
-function Question({ channel }: { channel?: string }) {
+/**
+ * `planInChat`: the chat above shows the plan itself (ChatLog's plan block), so the card is only
+ * who asked and Approve. Elsewhere (a page with no chat of it) the card carries the plan.
+ */
+function Question({ channel, planInChat }: { channel?: string; planInChat: boolean }) {
   const actions = useActions();
   const { ui } = useBeluga();
   // Only the question shown and who asked, so other events don't draw the card again.
@@ -167,6 +176,22 @@ function Question({ channel }: { channel?: string }) {
   const planText = q?.question.kind === 'plan' ? q.question.plan : undefined;
   const tall = useOverflows(planRef, planText, full);
   if (!q) return null;
+  if (q.question.kind === 'plan' && planInChat) {
+    return (
+      <div className={s.card} data-plan-card="slim">
+        <div className={s.head}>
+          <Icon name="wand" size={13} className={s.claude} />
+          <span className={s.title}>{owner && q.owner !== selfId ? `${owner}'s ${agent}` : agent} has a plan for you to review</span>
+        </div>
+        <div className={s.actions}>
+          <Button size="small" variant="primary" onClick={() => actions.run({ type: 'answer', qid: q.qid, pick: 'approve' })}>
+            Approve plan
+          </Button>
+          <span className={s.hint}>{builds ? `then ${builds} builds it, or type what to change below` : 'or type what to change below'}</span>
+        </div>
+      </div>
+    );
+  }
   if (q.question.kind === 'plan') {
     return (
       <div className={cx(s.card, full && s.cardFull)}>

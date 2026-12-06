@@ -16,7 +16,7 @@ import type { PendingQuestion } from '../core/collab-store.js';
 import { chatsWithThreadsWorking } from '../core/threads/model.js';
 import { type TaskView as GwTask, isFinal, requestGist, stateLabel, stateTone, targetLabel } from '../core/gateway/model.js';
 import { parseDecisionQid } from '../core/plans/decisions.js';
-import { type Plan, planForHome, planTitle, reviewState } from '../core/plans/model.js';
+import { type Plan, planForHome, planProjects, planTitle, reviewState } from '../core/plans/model.js';
 import { autopilotIn } from '../core/autopilot/model.js';
 import { verifyProgress } from '../core/plans/verify-progress.js';
 import { planOwnerOf } from '../core/plans/owner.js';
@@ -31,10 +31,12 @@ import { COMPARE, changeText, deltaOf, formatMetric } from '../core/sentinel/met
 import type { Workspace } from '../workspaces/types.js';
 import { type MilestoneView, type PlanView as PlanProgress, type TaskView, agentNowWords, liveFrom, planView } from '../core/plans/progress.js';
 import { taskTimes } from '../core/plans/times.js';
+import { planAgentsQuiet, taskAgentSeen } from '../core/plans/task-agent.js';
 import { triageFacts } from '../core/triage/facts.js';
 import { categoryOf, triageKey } from '../core/triage/model.js';
 import { shortVersion } from '../net/mesh/features.js';
-import type { MessageView, PersonView } from '../net/mesh/views.js';
+import type { LiveClaude, MessageView, PersonView } from '../net/mesh/views.js';
+import { liveStepLine } from '../shared/live-step.js';
 import { type Reaction, quickReactions } from '../shared/reactions.js';
 import { chatReactions, reactableChannel } from '../core/chat-reactions.js';
 import { resumeOf } from '../core/auto-continue.js';
@@ -497,8 +499,8 @@ function turnOf(state: DomainState, item: LogItem, outputs: readonly OutputView[
       };
     }
     if (item.said) return { id: item.id, who: item.said.byAgent ? 'claude' : item.said.from === me ? 'you' : 'friend', name: clip(item.said.name, 100), prose: proseOf(item.said.text), ts: item.said.ts };
-    // Info lines stay on the Mac, but a merge (and Continue After Merge's line) is news here too.
-    if (item.level === 'info' && !item.merged && !item.shipped) return undefined;
+    // Info lines stay on the Mac, but a merge (and Continue After Merge's line) is news here too, and so is a plan you answered.
+    if (item.level === 'info' && !item.merged && !item.shipped && !item.plan) return undefined;
     return { id: item.id, who: 'system', name: 'Beluga', prose: proseOf(item.text), ts: item.ts };
   }
   if (item.type === 'shell') {
@@ -963,6 +965,12 @@ function checkerOfMilestone(state: DomainState, checker: string | undefined): { 
   return topic ? { checker: topic } : {};
 }
 
+/** Who works a plan's task (1.61), as the Mac's task cards say it: its worktree's agent at work, else who will. */
+function taskAgentOf(plan: Plan, t: TaskView, state: DomainState): { readonly agent?: AgentRef; readonly agentAtWork?: true } {
+  const seen = taskAgentSeen(plan, t, { projects: state.projects, prefs: { ...(state.prefs.projectAgents ? { projectAgents: state.prefs.projectAgents } : {}) } });
+  return seen.agent ? { agent: agentRefView(seen.agent), ...(seen.ran ? { agentAtWork: true as const } : {}) } : {};
+}
+
 export function planPageView(state: DomainState, id: string): PlanView | undefined {
   const plan = state.plans.plans.find((p) => p.id === id);
   if (!plan) return undefined;
@@ -971,6 +979,8 @@ export function planPageView(state: DomainState, id: string): PlanView | undefin
   const home = convTopic(plan.home);
   const goal = (plan.body ?? plan.draft)?.goal;
   const topic = planTopic(plan.id);
+  // Every task on the planning chat's agent: no task names it (as on the Mac).
+  const quietAgents = planAgentsQuiet(plan, progress.milestones.flatMap((m) => m.tasks), { projects: state.projects, prefs: { ...(state.prefs.projectAgents ? { projectAgents: state.prefs.projectAgents } : {}) } });
   return {
     id: clip(plan.id, 200),
     title: clip(planTitle(plan), 300),
@@ -998,6 +1008,8 @@ export function planPageView(state: DomainState, id: string): PlanView | undefin
           ...(waits.length ? { blockedBy: waits.slice(0, 20).map((b) => clip(b, 200)) } : {}),
           ...(t.why ? { why: clip(plainLine(t.why, 300), 300) } : {}),
           ...timesOf(t),
+          ...(quietAgents ? {} : taskAgentOf(plan, t, state)),
+          ...projectOfTask(state, t),
         };
       }),
       ...(m.dependsOn.length ? { dependsOn: m.dependsOn.slice(0, 20).map((d) => clip(d, 200)) } : {}),
@@ -1020,9 +1032,30 @@ export function planPageView(state: DomainState, id: string): PlanView | undefin
     ...(plan.planner ? { planner: agentRefView(plan.planner) } : {}),
     ...(plan.checker ? { checker: agentRefView(plan.checker) } : {}),
     ...(plan.fullAuto ? { fullAuto: true } : {}),
+    ...prsOf(state, plan),
     // 1.45 (BLG-772): its decisions, and its draft's review.
     ...decisionsAndReview(state, plan),
   };
+}
+
+/** 1.62: the project a plan's task runs in, by name, when it isn't the plan's own (never its folder). */
+function projectOfTask(state: DomainState, t: TaskView): Pick<PlanTaskView, 'project'> {
+  const name = t.task.project ? state.projects.find((p) => p.id === t.task.project)?.name : undefined;
+  return name ? { project: clip(name, 80) } : {};
+}
+
+/** 1.62: a plan across projects: each project's pull request (or that it's in main there), by project name. */
+function prsOf(state: DomainState, plan: Plan): Pick<PlanView, 'prs'> {
+  const projects = planProjects(plan);
+  if (projects.length < 2) return {};
+  const prs = projects.slice(0, 20).map((id) => {
+    const along = plan.along?.[id];
+    const pr = id === plan.projectId ? (plan.pr ?? along?.pr) : along?.pr;
+    const shipped = along?.shipped ?? (plan.shipped && id === plan.projectId ? plan.shipped : undefined);
+    const name = clip(state.projects.find((p) => p.id === id)?.name ?? 'project', 80);
+    return { project: name, ...(pr ? { number: pr.number, url: clip(pr.url, 400) } : {}), state: shipped ? 'MERGED' : (pr?.state ?? 'NONE') };
+  });
+  return { prs };
 }
 
 /** 1.59: a plan task's times (on the board only): since it reached its state, and its last change. */
@@ -1570,11 +1603,25 @@ export function chatView(state: DomainState, ctx: ViewContext, topic: Topic): Ch
     messages,
     more,
     live: (net.live?.[conversation] ?? []).slice(0, 20).map((l) => clip(`${l.name}'s agent`, 100)),
+    ...answeringIn(net.live?.[conversation], net.self?.peerId ?? myId(state)),
     members: chatMembers(state, dm, group, people),
     ...(waiting.length ? { waiting: waiting.slice(0, 10).map((w) => ({ text: clip(waitingLabel(w), 300), you: w.on === 'you', ...(w.target.kind === 'task' ? { task: clip(w.target.id, 200) } : {}) })) } : {}),
     ...(note ? { note: clip(note, 200) } : {}),
     ...(unread ? { unread } : {}),
     quick: quickRow(state),
+  };
+}
+
+/** BLG-1191: the agents answering in a chat (fresh ones), and the step each is on. */
+function answeringIn(live: readonly LiveClaude[] | undefined, me: string): Pick<ChatView, 'answering'> {
+  const now = Date.now();
+  const fresh = (live ?? []).filter((l) => now - l.since < 3 * 60_000).slice(-20);
+  if (!fresh.length) return {};
+  return {
+    answering: fresh.map((l) => {
+      const step = liveStepLine(l.step, l.steps);
+      return { who: clip(l.peerId === me ? 'Your agent' : `${l.name}'s agent`, 100), ...(step ? { step: clip(step, 100) } : {}) };
+    }),
   };
 }
 
