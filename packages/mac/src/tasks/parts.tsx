@@ -41,8 +41,11 @@ function liveOf(log: readonly LogItem[]): ReturnType<typeof liveFrom> {
   return live;
 }
 
-/** What a row and a card show besides the title: sub-tasks done, what blocks it, its worktree, labels, due date, pull request. `presence`: whether Claude at work there shows here (a card shows it under itself, in OnItLine). */
-export function IssueMeta({ issue, compact, labels = true, progress: ring = true, presence = true }: { issue: Issue; compact?: boolean; labels?: boolean; progress?: boolean; presence?: boolean }) {
+/**
+ * What a row and a card show besides the title: sub-tasks done, what blocks it, its worktree, labels, due date, pull request. `presence`: whether Claude at work there shows here (a card shows it under itself, in OnItLine).
+ * `labelIcons`: labels as their icons alone, the name on hover (a list row: a quieter line).
+ */
+export function IssueMeta({ issue, compact, labels = true, labelIcons = false, progress: ring = true, presence = true }: { issue: Issue; compact?: boolean; labels?: boolean; labelIcons?: boolean; progress?: boolean; presence?: boolean }) {
   // Only what this issue shows, as plain values: a change elsewhere on the board doesn't render every card again.
   const done = useApp((s) => progressOf(s.board, issue).done);
   const total = useApp((s) => progressOf(s.board, issue).total);
@@ -136,7 +139,7 @@ export function IssueMeta({ issue, compact, labels = true, progress: ring = true
       <IssueMark issue={issue} compact={compact} />
       {from ? <OnBoardChip boardId={from} compact={compact} /> : null}
       {several && !from ? <RepoChip projectId={issue.projectId} compact={compact} /> : null}
-      {labels ? issue.labels.slice(0, compact ? 3 : 4).map((l) => <LabelChip key={l} label={l} projectId={boardOf(issue)} iconOnly={compact} />) : null}
+      {labels ? issue.labels.slice(0, compact ? 3 : 4).map((l) => <LabelChip key={l} label={l} projectId={boardOf(issue)} iconOnly={compact || labelIcons} />) : null}
       {due ? (
         <span className={cx(t.due, due.late && STATUS_INFO[issue.status].open && t.dueLate)}>
           <Icon name="calendar" size={11} />

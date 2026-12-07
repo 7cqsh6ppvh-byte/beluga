@@ -819,3 +819,60 @@ describe('what Claude is told about tasks (BLG-25)', () => {
     }
   });
 });
+
+describe('the agent does what you do to a task by hand (BLG-1205)', () => {
+  const withTeam = (store: Store): void =>
+    store.dispatch({
+      type: 'team_state',
+      state: { enabled: true, offers: [], teams: { api: { projectId: 'api', repo: 'kay/bob-api', mates: [{ peerId: 'p-ata', name: 'Ata Demir', since: 1 }, { peerId: 'p-mia', name: 'Mia', since: 1 }] } }, working: {}, waiting: {}, assigned: [], plans: [], planShares: {} },
+    } as never);
+
+  it('assigns and reassigns a task to a teammate by name, and refuses someone not on the team', () => {
+    const { board, work, store, doing } = setup();
+    withTeam(store);
+    doing(ws('w1', 'api', 'add-auth'));
+    const run = work.forRun('ws:w1', 'p-me')!;
+    expect(run.tools!.update(undefined, { assign: 'mia' })).toContain('for Mia');
+    expect(board.need('BOB-1').assignee).toEqual({ kind: 'person', id: 'p-mia', name: 'Mia' });
+    expect(run.tools!.update(undefined, { assign: '@Ata Demir' })).toContain('for Ata Demir');
+    expect(board.need('BOB-1').assignee?.id).toBe('p-ata');
+    expect(run.tools!.update(undefined, { assign: 'me' })).toContain('for the user');
+    expect(run.tools!.update(undefined, { assign: 'nobody' })).toContain('for no one');
+    expect(board.need('BOB-1').assignee).toBeUndefined();
+    expect(() => run.tools!.update(undefined, { assign: 'Bob' })).toThrow(/isn’t on this project’s team.*Ata Demir, Mia/);
+    // A new task for someone: a name that's no one's makes nothing.
+    expect(run.tools!.create({ title: 'Review the copy', assign: 'Ata Demir', due: '2026-12-24' })).toBe('Created BOB-2: Review the copy (todo, for Ata Demir, due 2026-12-24)');
+    expect(() => run.tools!.create({ title: 'Nobody’s', assign: 'Zed' })).toThrow(/isn’t on this project’s team/);
+    expect(board.list().some((i) => i.title === 'Nobody’s')).toBe(false);
+  });
+
+  it('sets a due date, a parent and privacy, and takes them back', () => {
+    const { board, work, doing } = setup();
+    const epic = board.create({ projectId: 'api', title: 'Payments v1' }, work.me());
+    doing(ws('w1', 'api', 'add-auth'));
+    const run = work.forRun('ws:w1', 'p-me')!;
+    expect(run.tools!.update(undefined, { due: '2026-12-24', parent: epic.key })).toContain('due 2026-12-24 · under BOB-1');
+    expect(board.need('BOB-2')).toMatchObject({ due: '2026-12-24', parent: epic.id });
+    expect(() => run.tools!.update(undefined, { due: '24/12/2026' })).toThrow(/YYYY-MM-DD/);
+    expect(() => run.tools!.update(undefined, { parent: 'BOB-2' })).toThrow(/own parent/);
+    run.tools!.update(undefined, { due: null, parent: null });
+    expect(board.need('BOB-2').due).toBeUndefined();
+    expect(board.need('BOB-2').parent).toBeUndefined();
+    expect(run.tools!.update(undefined, { private: true })).toContain('· private');
+    expect(board.need('BOB-2').private).toBe(true);
+    run.tools!.update(undefined, { private: false });
+    expect(board.need('BOB-2').private).toBeFalsy();
+  });
+
+  it('the tools take a teammate’s name, due, parent and private', () => {
+    const calls: unknown[] = [];
+    const defs = createBoardToolDefs({ update: (key: unknown, patch: unknown) => (calls.push(patch), 'ok'), create: (input: unknown) => (calls.push(input), 'ok') } as never);
+    const update = defs.find((d) => d.name === 'task_update')!;
+    const create = defs.find((d) => d.name === 'task_create')!;
+    const shape = (d: typeof update): Record<string, { safeParse: (v: unknown) => { success: boolean } }> => d.inputSchema as never;
+    expect(shape(update).assign!.safeParse('Mia').success).toBe(true);
+    expect(shape(update).due!.safeParse('none').success).toBe(true);
+    expect(shape(update).due!.safeParse('tomorrow').success).toBe(false);
+    expect(shape(create).assign!.safeParse('Ata Demir').success).toBe(true);
+  });
+});

@@ -565,6 +565,7 @@ function Properties({ issue }: { issue: Issue }) {
           </TaskPicker>
         )}
       </Prop>
+      <BlockedByProp issue={issue} />
       <div className={t.propsRule} />
       {/* On a board of several repos the repo is up top: here, the board it's on. */}
       <Prop label={several ? 'Board' : 'Project'} quiet>
@@ -646,6 +647,45 @@ function DuePicker({ issue, late, text }: { issue: Issue; late: boolean; text: s
       {issue.due ? <IconButton size="small" icon="x" label="Remove the Due Date" onClick={() => void act(() => api.update(issue.id, { due: null }))} /> : null}
       <input ref={input} type="date" className={t.dateHidden} tabIndex={-1} aria-hidden="true" value={issue.due ?? ''} onChange={(e) => void act(() => api.update(issue.id, { due: e.target.value || null }))} />
     </div>
+  );
+}
+
+/**
+ * What it waits on, up with the other properties (the Blocked By list further down the page was easy
+ * to miss): each blocker opens on a click, ✕ takes it back, + adds one. Finished ones stay, greyed.
+ */
+function BlockedByProp({ issue }: { issue: Issue }) {
+  const board = useBoard();
+  const { api, act, open } = useTaskActions();
+  const blockers = issue.blockedBy.map((id) => issueById(board, id)).filter((i): i is Issue => Boolean(i));
+  const candidates = board.issues.filter((i) => i.id !== issue.id && !issue.blockedBy.includes(i.id) && !isArchived(i));
+  const add = (
+    <TaskPicker label="Blocked By" candidates={candidates} onPick={(other) => void act(() => api.relate(issue.id, 'blocked_by', other.id, true))} align="end">
+      <button type="button" className={cx(t.propValue, t.propAdd)} aria-label="Add a task it waits on">
+        <Icon name="plus" size={11} />
+        {blockers.length ? '' : 'Add Blocker'}
+      </button>
+    </TaskPicker>
+  );
+  return (
+    <Prop label="Blocked By">
+      <div className={t.propList}>
+        {blockers.map((b) => (
+          <div key={b.id} className={t.propRow}>
+            <Tip label={`${b.key} ${b.title} · ${STATUS_INFO[b.status].label}`}>
+              <button type="button" className={cx(t.propValue, !isOpen(b.status) && t.titleClosed)} onClick={() => open(b)}>
+                <StatusIcon status={b.status} />
+                <span className={t.ellipsis}>
+                  {b.key} {b.title}
+                </span>
+              </button>
+            </Tip>
+            <IconButton size="small" icon="x" label={`Remove ${b.key} as a Blocker`} onClick={() => void act(() => api.relate(issue.id, 'blocked_by', b.id, false))} />
+          </div>
+        ))}
+        {add}
+      </div>
+    </Prop>
   );
 }
 

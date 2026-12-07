@@ -1,7 +1,7 @@
 import { outsideActingAgent } from '../acting-agent.js';
 import type { AgentRef } from '../../protocol.js';
 import type { CombineResult } from '../../workspaces/git.js';
-import type { Actor, BoardState, Issue } from '../board/model.js';
+import { type Actor, type BoardState, type Issue, answersTo } from '../board/model.js';
 import type { BoardWork } from '../board/work.js';
 import type { Action, Store } from '../store.js';
 import { openMilestone } from './apply.js';
@@ -418,7 +418,7 @@ export class PlanPilot {
     if (plan.status !== 'active' || !plan.body) throw new Error('The plan isn’t approved yet');
     if (plan.draft) throw new Error('Changes to the plan are waiting for approval: approve or discard them first');
     const view = this.view(plan);
-    const t = view.milestones.flatMap((m) => m.tasks).find((x) => x.task.id === taskId || x.issue?.key === taskId.toUpperCase());
+    const t = view.milestones.flatMap((m) => m.tasks).find((x) => x.task.id === taskId || answersTo(x.issue, taskId));
     if (!t) throw new Error(`There's no task "${taskId}" in this plan`);
     // Yours: it's a decision in the plan's conversation, never a worktree (see decisions.ts).
     if (t.forYou) throw new Error(`${t.issue?.key ?? t.task.id} “${t.task.title}” is the user’s: it’s answered in the plan’s conversation, not started in a worktree`);
@@ -452,7 +452,7 @@ export class PlanPilot {
     if (plan.draft) throw new Error(`Changes to the plan wait for the user’s approval: nothing starts until they approve or discard them, and then Beluga starts ready tasks by itself. ${NO_AGAIN}`);
     const view = this.view(plan);
     const tasks = view.milestones.flatMap((m) => m.tasks);
-    const t = tasks.find((x) => x.task.id === taskId || x.issue?.key === taskId.toUpperCase());
+    const t = tasks.find((x) => x.task.id === taskId || answersTo(x.issue, taskId));
     if (!t) throw new Error(`There's no task "${taskId}" in this plan (its tasks: ${tasks.map((x) => x.task.id).slice(0, 30).join(', ')}). Use an id from plan_get, or its board key.`);
     const name = `${t.issue?.key ?? t.task.id} “${t.task.title}”`;
     if (t.forYou) throw new Error(`${name} is the user’s: it’s answered in the plan’s conversation, never started in a worktree. ${NO_AGAIN}`);
@@ -1840,7 +1840,7 @@ export class PlanPilot {
     const plan = this.deps.plans.need(planId);
     const t = this.view(plan)
       .milestones.flatMap((m) => m.tasks)
-      .find((x) => x.task.id === taskId || x.issue?.key === taskId.toUpperCase());
+      .find((x) => x.task.id === taskId || answersTo(x.issue, taskId));
     if (!t) throw new Error(`There's no task "${taskId}" in this plan`);
     const live = liveFrom(this.deps.store.getState());
     return this.watchdog.resume(plan, t, (channel) => live.run?.(channel), by);

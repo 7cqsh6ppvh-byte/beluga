@@ -921,8 +921,25 @@ export class BoardWork {
       const dropped = unknown.filter((l) => !had.includes(l));
       return dropped.length ? `. Left out ${dropped.join(', ')}: labels come from the board's set (${set.map((l) => l.name).join(', ')}); people add new ones` : '';
     };
-    // A task is for a person (BLG-278): "claude" (an older tool call) means the user's.
-    const assign = (to: 'me' | 'claude' | 'nobody' | undefined): Assignee | null | undefined => (to === 'me' || to === 'claude' ? this.me() : to === 'nobody' ? null : undefined);
+    // A task is for a person (BLG-278): "claude" (an older tool call) means the user's; else a teammate, by name.
+    const assign = (to: string | undefined, projectId: string): Assignee | null | undefined => {
+      const name = to?.trim().replace(/^@/, '');
+      if (!name) return undefined;
+      const lower = name.toLowerCase();
+      if (lower === 'me' || lower === 'claude') return this.me();
+      if (lower === 'nobody' || lower === 'no one') return null;
+      const people = this.people(projectId);
+      const found = people.find((p) => p.name.toLowerCase() === lower) ?? people.find((p) => p.id === name);
+      if (found) return found;
+      const others = people.filter((p) => p.id !== this.deps.selfId()).map((p) => p.name);
+      throw new Error(`${name} isn’t on this project’s team, so a task can’t be for them. ${others.length ? `Teammates here: ${others.join(', ')}.` : 'No teammates here yet: the user adds them from the board (Add Friend), then they can be assigned.'} Or assign: me, or nobody.`);
+    };
+    const forWhom = (issue: Issue): string => (issue.assignee ? (issue.assignee.id === this.deps.selfId() ? 'the user' : issue.assignee.name) : 'no one');
+    const dueOf = (due: string | null | undefined): string | null | undefined => {
+      if (due === undefined || due === null) return due;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || Number.isNaN(Date.parse(`${due}T12:00:00`))) throw new Error('A due date is YYYY-MM-DD, like 2026-12-24');
+      return due;
+    };
     const where = (issue: Issue): string | undefined => {
       const w = issue.worktrees.at(-1);
       const place = w ? this.workspaces().find((x) => x.id === w && !x.archived) : undefined;
@@ -985,6 +1002,9 @@ export class BoardWork {
         // On this task's board when it covers the repo (a sub-task goes on its parent's), else the repo's own.
         const onBoard = boardId ?? (parent ? boardOf(parent) : current && reposOf(state(), boardOf(current)).includes(projectId) ? boardOf(current) : undefined);
         const covered = onBoard ? reposOf(state(), onBoard).includes(projectId) : true;
+        // Who it's for and when it's due, checked before anything is made (a name that's no one's fails here).
+        const assignee = assign(input.assign, projectId);
+        const due = dueOf(input.due);
         const brief: Partial<Record<BriefSection, string>> = {
           ...(input.goal ? { goal: input.goal } : {}),
           ...(input.acceptance ? { acceptance: checklistOf(input.acceptance) } : {}),
@@ -1004,6 +1024,8 @@ export class BoardWork {
             ...(input.parent ? { parent: input.parent } : {}),
             ...(input.blockedBy ? { blockedBy: input.blockedBy } : {}),
             ...(input.private ? { private: true } : {}),
+            ...(due ? { due } : {}),
+            ...(assignee ? { assignee } : {}),
             brief,
           },
           by(),
@@ -1011,7 +1033,8 @@ export class BoardWork {
         );
         const repos = reposOf(state(), boardOf(issue));
         const where = repos.length > 1 ? ` on ${boardName(state(), boardOf(issue), this.repoName)}, running in ${named(issue.projectId)}${covered ? '' : ` (the board covers ${named(issue.projectId)} from now on)`}` : '';
-        return `Created ${issue.key}: ${issue.title} (${issue.status}${issue.private ? ', private: only the user sees it' : ''})${where}${leftOut(boardOf(issue), input.labels)}`;
+        const whose = input.assign ? `, for ${forWhom(issue)}` : '';
+        return `Created ${issue.key}: ${issue.title} (${issue.status}${issue.private ? ', private: only the user sees it' : ''}${whose}${issue.due ? `, due ${issue.due}` : ''})${where}${leftOut(boardOf(issue), input.labels)}`;
       },
       start: async (key) => {
         // Starting work runs an agent on this Mac: your own runs, and a friend's on their repo's board
@@ -1045,7 +1068,11 @@ export class BoardWork {
       },
       update: (key, patch) => {
         const issue = pick(key);
-        const assignee = assign(patch.assign);
+        const assignee = assign(patch.assign, issue.projectId);
+        const due = dueOf(patch.due);
+        const parent = patch.parent === undefined ? undefined : patch.parent === null ? null : pick(patch.parent).id;
+        if (parent === issue.id) throw new Error('A task can’t be its own parent');
+        if (home && patch.private !== undefined) onlyHome('making a task private or sharing it is the owner’s');
         // To review only when every criterion is ticked or explained: its Claude is told which aren't.
         const open = patch.status === 'in_review' && issue.status !== 'in_review' ? unexplained(issue.brief.acceptance) : [];
         if (open.length) {
@@ -1056,8 +1083,10 @@ export class BoardWork {
         if (patch.status === 'in_progress' || patch.status === 'in_review') this.carryHere(channel, issue.id);
         const repo = patch.project ? projectByName(patch.project) : undefined;
         if (home && repo && repo !== home.projectId) onlyHome('moving a task to another repo');
-        const next = board.update(issue.id, { ...(patch.title ? { title: patch.title } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.priority ? { priority: patch.priority } : {}), ...(patch.labels ? { labels: patch.labels } : {}), ...(patch.estimate !== undefined ? { estimate: patch.estimate } : {}), ...(assignee !== undefined ? { assignee } : {}), ...(repo ? { projectId: repo } : {}) }, by());
-        return `${next.key} is now: ${next.title} · ${next.status} · priority ${next.priority}${next.estimate ? ` · ${next.estimate} points` : ''}${next.labels.length ? ` · labels ${next.labels.join(', ')}` : ''}${repo ? ` · runs in ${named(next.projectId)}` : ''}${leftOut(boardOf(next), patch.labels, issue.labels)}`;
+        const next = board.update(issue.id, { ...(patch.title ? { title: patch.title } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.priority ? { priority: patch.priority } : {}), ...(patch.labels ? { labels: patch.labels } : {}), ...(patch.estimate !== undefined ? { estimate: patch.estimate } : {}), ...(assignee !== undefined ? { assignee } : {}), ...(repo ? { projectId: repo } : {}), ...(due !== undefined ? { due } : {}), ...(parent !== undefined ? { parent } : {}) }, by());
+        const shared = patch.private !== undefined && Boolean(next.private) !== patch.private ? board.setPrivate(next.id, patch.private, by()) : next;
+        const parentKey = shared.parent ? state().issues.find((i) => i.id === shared.parent)?.key : undefined;
+        return `${shared.key} is now: ${shared.title} · ${shared.status} · priority ${shared.priority} · for ${forWhom(shared)}${shared.estimate ? ` · ${shared.estimate} points` : ''}${shared.labels.length ? ` · labels ${shared.labels.join(', ')}` : ''}${shared.due ? ` · due ${shared.due}` : ''}${parentKey ? ` · under ${parentKey}` : ''}${shared.private ? ' · private' : ''}${repo ? ` · runs in ${named(shared.projectId)}` : ''}${leftOut(boardOf(shared), patch.labels, issue.labels)}`;
       },
       editBrief: (key, section, content, reason, mode) => {
         if (!BRIEF_SECTIONS.includes(section)) throw new Error(`Sections: ${BRIEF_SECTIONS.join(', ')}`);
