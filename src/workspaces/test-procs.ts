@@ -109,10 +109,10 @@ const SCRIPT = /^(test|e2e|dev|start|serve|preview|watch|demo)([:\-_.]|$)|[:\-_.
 const RUNTIME = /^(node|nodejs|tsx|ts-node|deno|bun|python[\d.]*|ruby|php|rails|uvicorn|gunicorn|flask)$/;
 const SERVES = /(^|[\s/._-])(server|serve|dev|daemon|e2e|tests?|watch|runserver|http\.server)([\s/._-]|$)/i;
 /** `cmd &` (not `&&`, `2>&1`, `&>`, `|&`): it goes on after the command returns. */
-const AMP = /(^|[^&>|])&(?![&>\d])/;
+export const AMP = /(^|[^&>|])&(?![&>\d])/;
 
 /** A command line's simple commands (split at `&&`, `||`, `;`, `|`, `&`, newlines), redirections taken out. */
-function simpleCommands(command: string): string[][] {
+export function simpleCommands(command: string): string[][] {
   return command
     .split(/&&|\|\||[;\n|]|(?<![&>|])&(?![&>\d])/)
     .map((part) => part.replace(/\d*[<>]+&?\s*\S+/g, ' ').trim().split(/\s+/).filter(Boolean));
