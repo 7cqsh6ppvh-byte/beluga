@@ -31,6 +31,7 @@ import { type LinkMessage, PROTO } from './wire.js';
 import { isLate } from '../patient-timer.js';
 import { blackbox } from '../../core/blackbox/recorder.js';
 import { type BudgetOptions, InboundBudget } from './inbound-budget.js';
+import { slowLinkNote } from './link-health.js';
 import type { AgentRef } from '../../protocol.js';
 import { THIS_COMPUTER } from '../../shared/assistant.js';
 import { LIVE_STEP_MAX } from '../../shared/live-step.js';
@@ -163,6 +164,8 @@ export class Mesh extends EventEmitter<MeshEvents> {
   private readonly inbound: InboundBudget;
   /** When each person's waiting frames were last noted in the black box. */
   private readonly busyNoted = new Map<string, number>();
+  /** When each person's slow link was last noted in the black box (BLG-1207). */
+  private readonly slowNoted = new Map<string, number>();
   /** Who you're pulling chat files from now (set by core/chat/files.ts). */
   private filesFrom: (peerId: string) => boolean = () => false;
   /** Friend requests over the network: asking, finding friends of friends, passing on (BLG-1041, BLG-1042). */
@@ -1133,7 +1136,24 @@ export class Mesh extends EventEmitter<MeshEvents> {
     if (this.mailbox && (woke || (now - this.mailCheckedAt >= this.mailbox.checkMs && this.friends.all().some((f) => !this.isLinked(f.peerId))))) void this.checkMail();
     this.groups.tick();
     for (const dm of this.dms.expire()) this.emit('message', this.dmViewOf(dm.to, dm));
+    this.noteSlowLinks(now);
     this.links.refresh();
+  }
+
+  /**
+   * A link that's online but slow (BLG-1207) goes in the black box, once a minute per person: what
+   * waits to go to them, the round trip, how long their frames wait here, and what this Mac sent
+   * them most. A ring or a message stuck behind that is why it arrives minutes late, or not at all.
+   */
+  private noteSlowLinks(now: number): void {
+    for (const link of this.links.linked()) {
+      const health = link.health();
+      const waitedMs = this.inbound.oldestWaitMs(link.peerId);
+      const note = slowLinkNote(this.nameFor(link.peerId), health, waitedMs, this.inbound.waitingFor(link.peerId));
+      if (!note || now - (this.slowNoted.get(link.peerId) ?? 0) < 60_000) continue;
+      this.slowNoted.set(link.peerId, now);
+      blackbox.record('log', note);
+    }
   }
 }
 

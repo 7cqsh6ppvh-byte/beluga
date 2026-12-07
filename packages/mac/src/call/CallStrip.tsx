@@ -207,7 +207,7 @@ export function CallStrip({ id }: { id: string }) {
     return (
       <div className={cx(c.strip, c.stripIn)} role="region" aria-label="Call">
         <span className={c.liveDot} aria-hidden="true" />
-        <span className={c.stripTime}>{alone ? 'Ringing…' : callLength(now - call.startedAt)}</span>
+        <span className={c.stripTime}>{alone ? (call.reach === 'calling' ? 'Calling…' : 'Ringing…') : callLength(now - call.startedAt)}</span>
         <People call={call} />
         <span className={c.stripNote}>{alone ? 'Waiting for them to pick up' : talking ? `${talking.name} is talking` : sharer ? (sharer.me ? 'You’re sharing your screen' : `${sharer.name} is sharing`) : ''}</span>
         <span className={c.grow} />
