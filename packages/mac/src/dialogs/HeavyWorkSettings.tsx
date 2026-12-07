@@ -58,7 +58,7 @@ export function HeavyWorkSettings() {
   return (
     <Group title="Tests and builds">
       <Row label="Take turns on this Mac" detail={status ? heavyBudgetLine(status) : 'Tests, builds and type checks your agents start wait for a free turn, so the Mac never runs out of memory.'}>
-        <Segmented label="Tests and builds" radio size="small" value={pref.mode} options={MODES} onChange={(mode) => save({ mode })} />
+        <Segmented label="Tests and builds" radio size="small" value={pref.mode} options={MODES} onChange={(mode) => save(mode === 'custom' && status?.budget ? { mode, runs: status.budget.runs, workers: status.budget.workers } : { mode })} />
       </Row>
       {pref.mode === 'custom' ? (
         <>
