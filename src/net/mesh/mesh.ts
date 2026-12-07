@@ -1137,7 +1137,24 @@ export class Mesh extends EventEmitter<MeshEvents> {
     this.groups.tick();
     for (const dm of this.dms.expire()) this.emit('message', this.dmViewOf(dm.to, dm));
     this.noteSlowLinks(now);
+    this.resendWaiting(now);
     this.links.refresh();
+  }
+
+  /**
+   * What still waits for its receipt on a link that's up goes again (BLG-1207). It went when the link
+   * came up, but a receipt can be lost (a link that closed right after, or one each side kept
+   * differently), and it would wait until the next link, maybe for hours. The other side keeps one
+   * copy of each and sends the receipt again.
+   */
+  private resendWaiting(now: number): void {
+    // Waiting one sync (30 s) first: its receipt is normally back within a second.
+    const after = this.timing.syncMs;
+    for (const link of this.links.linked()) {
+      for (const dm of this.dms.waiting(link.peerId)) if (now - dm.ts >= after) link.send(dmFrame(dm));
+      for (const change of this.dms.pendingChanges(link.peerId)) if (now - change.at >= after) link.send(changeFrame(change));
+      for (const re of this.dmReacts.waiting(link.peerId)) if (now - re.at >= after) link.send({ t: 'dm_react', id: re.id, e: re.e, on: re.on, at: re.at });
+    }
   }
 
   /**
