@@ -29,6 +29,21 @@ describe('which commands are heavy work', () => {
     'next build',
     'turbo run build',
     'make check',
+    'pytest -v tests/',
+    'npx jest -w 4',
+    'bundle exec rspec spec/models',
+    'uv run pytest -x',
+    'poetry run mypy .',
+    'php artisan test',
+    './vendor/bin/phpunit',
+    'bazel test //...',
+    'mix test',
+    'flutter test',
+    'cmake --build build',
+    './scripts/test.sh',
+    'bash run_tests.sh',
+    'sh ci/build.sh',
+    'task test',
   ])('%s is heavy', (command) => expect(isHeavyCommand(command)).toBe(true));
 
   it.each([
@@ -48,6 +63,12 @@ describe('which commands are heavy work', () => {
     'BELUGA_KEEP=1 npm run build',
     'go run main.go',
     'next dev',
+    'pytest -h',
+    'jest --watchAll',
+    'uv run python manage.py runserver',
+    'bash scripts/dev.sh',
+    './scripts/setup.sh',
+    'bundle install',
     '',
   ])('%s is not', (command) => expect(isHeavyCommand(command)).toBe(false));
 });

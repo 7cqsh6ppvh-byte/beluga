@@ -22,7 +22,7 @@ import { AMP, keepsRunning, simpleCommands } from './test-procs.js';
 // ── Which commands are heavy ─────────────────────────────────────────────────────────────────────
 
 /** Programs that are heavy whatever their arguments (watch mode aside). */
-const HEAVY_PROGRAMS = new Set(['vitest', 'jest', 'mocha', 'ava', 'tsc', 'vue-tsc', 'svelte-check', 'eslint', 'pytest', 'xcodebuild', 'gradle', 'gradlew', 'mvn', 'mvnw', 'tox', 'nox']);
+const HEAVY_PROGRAMS = new Set(['vitest', 'jest', 'mocha', 'ava', 'karma', 'tsc', 'vue-tsc', 'svelte-check', 'eslint', 'pytest', 'mypy', 'pyright', 'rspec', 'phpunit', 'pest', 'ctest', 'xcodebuild', 'gradle', 'gradlew', 'mvn', 'mvnw', 'tox', 'nox']);
 /** Programs heavy with one of these subcommands. */
 const HEAVY_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   cargo: ['build', 'test', 'check', 'clippy', 'bench', 'nextest'],
@@ -36,15 +36,36 @@ const HEAVY_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
   bun: ['test'],
   deno: ['test'],
   dotnet: ['build', 'test'],
+  bazel: ['build', 'test'],
+  bazelisk: ['build', 'test'],
+  mix: ['test', 'compile'],
+  flutter: ['test', 'build'],
+  dart: ['test'],
+  rails: ['test'],
+  cmake: ['--build'],
 };
 /** A package script (or make target) that is: `test`, `test:unit`, `build`, `typecheck`, `lint`, `e2e`, `check`, `verify`. */
 const HEAVY_SCRIPT = /(^|[:_.-])(test|tests|t|build|typecheck|type-check|types|tsc|lint|check|e2e|verify|ci)([:_.-]|$)/i;
 /** …unless it serves or watches. */
 const LIGHT_SCRIPT = /(^|[:_.-])(dev|watch|start|serve|preview|storybook)([:_.-]|$)/i;
 /** Package managers and task runners whose first word is a script. */
-const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'make', 'just', 'turbo', 'nx', 'rake']);
-/** What runs a program for you: skipped to find the program. */
+const RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'make', 'just', 'turbo', 'nx', 'rake', 'task', 'mise']);
+/** What runs a program for you: skipped to find the program (`bundle exec rspec`, `uv run pytest` take two words). */
 const WRAPPERS = new Set(['env', 'time', 'exec', 'command', 'nice', 'npx', 'bunx', 'pnpx']);
+
+/** `pnpm exec`, `bundle exec`, `uv run`, `poetry run`…: the program comes after both words. */
+const TWO_WORD_WRAPPERS: Readonly<Record<string, readonly string[]>> = {
+  pnpm: ['exec', 'dlx'],
+  yarn: ['exec', 'dlx'],
+  npm: ['exec'],
+  bundle: ['exec'],
+  uv: ['run'],
+  poetry: ['run'],
+  pipenv: ['run'],
+  pdm: ['run'],
+  hatch: ['run'],
+  rye: ['run'],
+};
 
 const base = (word: string | undefined): string => (word ?? '').replace(/^\(+/, '').split('/').pop() ?? '';
 
@@ -55,7 +76,7 @@ function programOf(words: readonly string[]): string[] {
     const next = w.findIndex((x) => !/^\w+=/.test(x));
     w = next < 0 ? [] : w.slice(next);
     const head = base(w[0]);
-    const skip = WRAPPERS.has(head) ? 1 : ['pnpm', 'yarn'].includes(head) && ['exec', 'dlx'].includes(w[1] ?? '') ? 2 : 0;
+    const skip = WRAPPERS.has(head) ? 1 : (TWO_WORD_WRAPPERS[head] ?? []).includes(w[1] ?? '') ? 2 : 0;
     if (!skip) return w;
     w = w.slice(skip);
     while (w[0]?.startsWith('-')) w = w.slice(1);
@@ -67,12 +88,17 @@ function heavyWords(words: readonly string[]): boolean {
   const w = programOf(words);
   const program = base(w[0]);
   const args = w.slice(1);
-  if (!program || args.some((a) => ['--watch', '-w', '--help', '-h', '--version', '-v', '--init'].includes(a))) return false;
+  // `pytest -v` and `jest -w 4` are heavy: a short flag only says "just asking" when it's the only word.
+  if (!program || args.some((a) => ['--watch', '--watchAll', '--help', '--version', '--init'].includes(a)) || (args.length === 1 && ['-h', '-v', '-V'].includes(args[0]!))) return false;
   if (HEAVY_PROGRAMS.has(program)) return !(program === 'vitest' && ['dev', 'watch'].includes(args[0] ?? ''));
   const subs = HEAVY_SUBCOMMANDS[program];
   if (subs && subs.includes(args[0] ?? '')) return true;
   if (/^(node|nodejs|tsx)$/.test(program) && args.includes('--test')) return true;
   if (/^python[\d.]*$/.test(program) && args[0] === '-m' && ['pytest', 'unittest', 'mypy'].includes(args[1] ?? '')) return true;
+  if (program === 'php' && args[0] === 'artisan' && args[1] === 'test') return true;
+  // A project's own script, by its name: `./scripts/test.sh`, `bash run_tests.sh`, `sh ci/build.sh`.
+  const file = /^(bash|sh|zsh)$/.test(program) ? args.find((a) => !a.startsWith('-')) : w[0]?.includes('/') ? w[0] : undefined;
+  if (file && /\.(sh|bash)$|^[^.]*$/.test(base(file)) && HEAVY_SCRIPT.test(base(file).replace(/\.(sh|bash)$/, '')) && !LIGHT_SCRIPT.test(base(file))) return true;
   if (RUNNERS.has(program)) {
     const plain = args.filter((x) => !x.startsWith('-'));
     // `npm test`, `npm run test:unit`, `pnpm build`, `turbo run lint`, `nx run app:build`, `make check`.
